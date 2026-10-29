@@ -22,6 +22,7 @@ py_library(
         requirement("natsort"),
         requirement("psutil"),
         requirement("pyyaml"),
+        requirement("redfish"),
     ],
 )
 
@@ -53,6 +54,7 @@ py_wheel(
     requires = [
         "natsort",
         "PyYAML",
+        "redfish>=3.4.2",
         "sonic-py-common",
         "sonic-config-engine",
     ],
