@@ -74,7 +74,10 @@ class TestElsfpApiFactory(object):
 
 
 from sonic_platform_base.sonic_xcvr.api.public.elsfp import ElsfpApi
+from sonic_platform_base.sonic_xcvr.api.nvidia.cpo_els import NvidiaCpoElsCmisApi
+from sonic_platform_base.sonic_xcvr.codes.nvidia.cpo_els import NvidiaCpoElsCodes
 from sonic_platform_base.sonic_xcvr.fields.elsfp_consts import SaveRestoreCommand, SaveRestoreConfirmationCode
+from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_els import NvidiaCpoElsCmisMemMap
 from .eeprom_utils import InMemoryEeprom
 
 
@@ -1168,6 +1171,17 @@ class TestElsfpStatus:
         # Lane 1: APC fault, ACC warning. Lane 2: ACC fault, no warning.
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 212, bank)] = 0x21
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 213, bank)] = 0x02
+        # Bytes 166 + bank / 174 + bank: the per-lane fault / warning flags that
+        # make those codes valid.
+        mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 166 + bank, bank)] = 0b0000_0011  # lanes 1 and 2
+        mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 174 + bank, bank)] = 0b0000_0001  # lane 1
+
+    def _expected_without_codes(self):
+        return {
+            **self.EXPECTED_BANKED_STATUS,
+            **{"fault_code_lane%d" % lane: "No alarm detected" for lane in range(1, 9)},
+            **{"warning_code_lane%d" % lane: "No warning detected" for lane in range(1, 9)},
+        }
 
     def test_get_non_banked_elsfp_status(self, mem_eeprom, api):
         self._populate_status(mem_eeprom)
@@ -1177,9 +1191,75 @@ class TestElsfpStatus:
         self._populate_status(mem_eeprom)
         assert api.get_banked_elsfp_status() == self.EXPECTED_BANKED_STATUS
 
+    def _clear_flags_with_vendor_codes(self, mem_eeprom):
+        mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 166)] = 0
+        mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 174)] = 0
+        # Vendor specific codes on lanes whose flags are clear.
+        mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 214)] = 0xCA
+        mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 215)] = 0xA0
+
+    def test_get_banked_elsfp_status_reports_codes_with_their_flags_set(self, mem_eeprom, api):
+        self._populate_status(mem_eeprom)
+        status_flags = api.get_banked_elsfp_status_flags()
+        assert api.get_banked_elsfp_status(status_flags) == self.EXPECTED_BANKED_STATUS
+
+    def test_get_banked_elsfp_status_ignores_codes_with_flag_clear(self, mem_eeprom, api):
+        """A code byte whose lane flag is clear is a don't-care and reads as no fault / no warning."""
+        self._populate_status(mem_eeprom)
+        self._clear_flags_with_vendor_codes(mem_eeprom)
+        status_flags = api.get_banked_elsfp_status_flags()
+        assert api.get_banked_elsfp_status(status_flags) == self._expected_without_codes()
+
+    def test_get_banked_elsfp_status_without_flags_reports_the_code_bytes(self, mem_eeprom, api):
+        """Without flags the code bytes are reported as they are, and the clear-on-read flags are not read."""
+        self._populate_status(mem_eeprom)
+        self._clear_flags_with_vendor_codes(mem_eeprom)
+        with patch.object(api, "get_banked_elsfp_status_flags") as read_flags:
+            status = api.get_banked_elsfp_status()
+        read_flags.assert_not_called()
+        assert status == {
+            **self.EXPECTED_BANKED_STATUS,
+            "fault_code_lane3": "Vendor specific fault",
+            "warning_code_lane3": "Vendor specific warning",
+            "warning_code_lane4": "Vendor specific warning",
+        }
+
+    def test_get_banked_elsfp_status_uses_given_status_flags(self, mem_eeprom, api):
+        """Passed-in flags gate the codes, and the clear-on-read flags are not read again."""
+        self._populate_status(mem_eeprom)
+        status_flags = {"%s_lane%d" % (name, lane): False
+                        for name in ("fault_flag", "warning_flag") for lane in range(1, 9)}
+        with patch.object(api, "get_banked_elsfp_status_flags") as read_flags:
+            assert api.get_banked_elsfp_status(status_flags) == self._expected_without_codes()
+        read_flags.assert_not_called()
+
     def test_get_elsfp_status(self, mem_eeprom, api):
         self._populate_status(mem_eeprom)
         assert api.get_elsfp_status() == {
             **self.EXPECTED_NON_BANKED_STATUS,
             **self.EXPECTED_BANKED_STATUS,
         }
+
+
+class TestNvidiaLaneCodes:
+    """NVIDIA gives vendor specific lane fault/warning codes 9-12 a meaning."""
+
+    @pytest.mark.parametrize('code, fault, warning', [
+        (9, 'Ramping timeout failure', 'Ramping timeout warning'),
+        (10, 'TEC control loop failure', 'TEC control loop warning'),
+        (11, 'Fiber check failure', 'Fiber check warning'),
+        (12, 'Laser tune failure', 'Laser tune warning'),
+        (13, 'Vendor specific fault', 'Vendor specific warning'),
+    ])
+    def test_banked_status_decodes_nvidia_codes(self, code, fault, warning):
+        eeprom = InMemoryEeprom(NvidiaCpoElsCmisMemMap(NvidiaCpoElsCodes), num_banks=4)
+        api = NvidiaCpoElsCmisApi(eeprom.eeprom)
+        # Lane 1: fault and warning code, both flags set so the codes are valid.
+        eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 212)] = (code << 4) | code
+        eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 166)] = 0b0000_0001
+        eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 174)] = 0b0000_0001
+
+        status = api.get_banked_elsfp_status()
+
+        assert status['fault_code_lane1'] == fault
+        assert status['warning_code_lane1'] == warning
