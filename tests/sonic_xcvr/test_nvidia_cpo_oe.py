@@ -569,19 +569,8 @@ class TestOeTelemetryInfoFirmwareAndStatus:
         api, _ = _api_with_reply(valid_ext=0)
         assert api.get_oe_telemetry_info() is None
 
-    @patch.object(NvidiaCpoOeCmisApi, "cache_enabled", True)
-    def test_info_is_cached_once_read(self):
+    def test_info_is_read_on_every_call(self):
         api, cdb = _api_with_reply()
-        assert api.get_oe_telemetry_info() == {"oe_sn": "MT2420XZ0ABC"}
-        assert api.get_oe_telemetry_info() == {"oe_sn": "MT2420XZ0ABC"}
-        assert cdb.send_cmd.call_count == 1
-
-    @patch.object(NvidiaCpoOeCmisApi, "cache_enabled", True)
-    def test_info_is_retried_until_read(self):
-        api, cdb = _api_with_reply()
-        cdb.send_cmd.return_value = False
-        assert api.get_oe_telemetry_info() is None
-        cdb.send_cmd.return_value = True
         assert api.get_oe_telemetry_info() == {"oe_sn": "MT2420XZ0ABC"}
         assert api.get_oe_telemetry_info() == {"oe_sn": "MT2420XZ0ABC"}
         assert cdb.send_cmd.call_count == 2
@@ -645,12 +634,25 @@ class TestOeTelemetryInfoFirmwareAndStatus:
 
 class TestOeTelemetryPublishing:
 
-    def test_transceiver_info_does_not_read_oe_sn(self):
+    def test_transceiver_info_adds_oe_sn(self):
         api = _new_oe_api_stub()
-        api.get_oe_telemetry_info = MagicMock()
+        api.get_oe_telemetry = MagicMock(return_value={NVIDIA_CPO_OE_TLM_OE_SN: "VENDOR-T80K86-09_x4_y27"})
         with patch.object(CmisApi, "get_transceiver_info", return_value={"serial": "SN1"}):
-            assert api.get_transceiver_info() == {"serial": "SN1"}
-        api.get_oe_telemetry_info.assert_not_called()
+            assert api.get_transceiver_info() == {"serial": "SN1", "oe_sn": "VENDOR-T80K86-09_x4_y27"}
+        api.get_oe_telemetry.assert_called_once_with(OE_TELEMETRY_INFO_REQUEST_MASK)
+
+    def test_transceiver_info_oe_sn_na_when_telemetry_unavailable(self):
+        api = _new_oe_api_stub()
+        api.get_oe_telemetry = MagicMock(return_value=None)
+        with patch.object(CmisApi, "get_transceiver_info", return_value={"serial": "SN1"}):
+            assert api.get_transceiver_info() == {"serial": "SN1", "oe_sn": "N/A"}
+
+    def test_transceiver_info_none_when_eeprom_not_ready(self):
+        api = _new_oe_api_stub()
+        api.get_oe_telemetry = MagicMock()
+        with patch.object(CmisApi, "get_transceiver_info", return_value=None):
+            assert api.get_transceiver_info() is None
+        api.get_oe_telemetry.assert_not_called()
 
     def test_firmware_info_adds_oe_version(self):
         api = _new_oe_api_stub()
@@ -665,8 +667,8 @@ class TestOeTelemetryPublishing:
 
     def test_transceiver_info_after_power_up_is_the_oe_sn(self):
         api = _new_oe_api_stub()
-        api.get_oe_telemetry_info = MagicMock(return_value={"oe_sn": "TSMC-T80K86-09_x4_y27"})
-        assert api.get_transceiver_info_after_power_up() == {"oe_sn": "TSMC-T80K86-09_x4_y27"}
+        api.get_oe_telemetry_info = MagicMock(return_value={"oe_sn": "VENDOR-T80K86-09_x4_y27"})
+        assert api.get_transceiver_info_after_power_up() == {"oe_sn": "VENDOR-T80K86-09_x4_y27"}
 
     def test_banked_status_adds_dynamic_oe_telemetry(self):
         api = _new_oe_api_stub()
