@@ -81,7 +81,7 @@ ELS_LASER_MONITORING_CAP_MASK_ALL = (
 # Scale factors are named constants in fields.scale_consts.
 # CDB 0x9018 reply layout:
 #   laser MPD    -> SCALE_UA_TO_MA    (1 uA/LSB, decoded in mA)
-#   TEC voltage  -> no scale          (1 mV/LSB, decoded in mV)
+#   TEC voltage  -> no scale          (signed, 1 mV/LSB, decoded in mV)
 #   laser health -> SCALE_5MV_TO_MV   (5 mV/LSB, decoded in mV)
 #   TEC health   -> SCALE_5MV_TO_MV   (5 mV/LSB, decoded in mV)
 #   module power -> SCALE_0P1W_TO_W   (0.1 W/LSB, decoded in W)
@@ -101,12 +101,12 @@ def _lpl_addr(getaddr, byte_offset):
                    cdb_consts.RPL_DATA_START_OFFSET + byte_offset)
 
 
-def _build_u16_per_lane_fields(getaddr, prefix, base_offset, scale=None):
+def _build_16bit_per_lane_fields(getaddr, prefix, base_offset, scale=None, fmt=">H"):
     return [
         NumberRegField(
             _lane_name(prefix, lane),
             _lpl_addr(getaddr, base_offset + lane * 2),
-            size=2, format=">H",
+            size=2, format=fmt,
             scale=scale,
         )
         for lane in range(NUM_LASERS)
@@ -166,11 +166,12 @@ class NvidiaCpoElsCdbMemMap(CdbMemMap):
                            _lpl_addr(getaddr, _OFF_MON_MASK),
                            size=1, format="B"),
         ]
-        reply_fields += _build_u16_per_lane_fields(
+        reply_fields += _build_16bit_per_lane_fields(
             getaddr, NVIDIA_CPO_ELS_LASER_MPD, _OFF_LASER_MPD,
             scale=SCALE_UA_TO_MA)
-        reply_fields += _build_u16_per_lane_fields(
-            getaddr, NVIDIA_CPO_ELS_TEC_VOLTAGE, _OFF_TEC_VOLTAGE)
+        # The TEC is driven both ways, so its voltage goes negative.
+        reply_fields += _build_16bit_per_lane_fields(
+            getaddr, NVIDIA_CPO_ELS_TEC_VOLTAGE, _OFF_TEC_VOLTAGE, fmt=">h")
         reply_fields += _build_u8_per_lane_fields(
             getaddr, NVIDIA_CPO_ELS_LASER_HEALTH, _OFF_LASER_HEALTH,
             scale=SCALE_5MV_TO_MV)

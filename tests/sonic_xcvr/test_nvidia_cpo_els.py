@@ -389,6 +389,15 @@ class TestNvidiaCpoElsCdbMemMap:
             assert decoded["%s_%d" % (NVIDIA_CPO_ELS_TEC_HEALTH, laser)] == \
                 (200 + laser) * 5.0
 
+    def test_tec_voltage_decodes_signed(self):
+        reply = bytearray(54)
+        reply[20:22] = bytes([0xFD, 0x1E])
+
+        rg = self.mm.get_field(NVIDIA_CPO_ELS_LASER_MONITORING_REPLY)
+        decoded = rg.decode(bytes(reply))
+
+        assert decoded["%s_0" % NVIDIA_CPO_ELS_TEC_VOLTAGE] == -738
+
 
 def recording_lock(events):
     """A CDB lock that records when it is taken and released."""
