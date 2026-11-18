@@ -42,9 +42,15 @@ from ...mem_maps.nvidia.cpo_els import (
 )
 from ...cdb.nvidia.cpo_els_memmap import (
     CDB_READ_ELS_LASER_MONITORING_CMD,
+    ELS_LASER_MON_CAP_BIT_LASER_HEALTH,
+    ELS_LASER_MON_CAP_BIT_LASER_MPD,
+    ELS_LASER_MON_CAP_BIT_MODULE_POWER,
+    ELS_LASER_MON_CAP_BIT_TEC_HEALTH,
+    ELS_LASER_MON_CAP_BIT_TEC_VOLTAGE,
     ELS_LASER_MONITORING_CAP_MASK_ALL,
     NUM_LASERS,
     NVIDIA_CPO_ELS_LASER_HEALTH,
+    NVIDIA_CPO_ELS_LASER_MON_CAP,
     NVIDIA_CPO_ELS_LASER_MPD,
     NVIDIA_CPO_ELS_MODULE_POWER,
     NVIDIA_CPO_ELS_TEC_HEALTH,
@@ -52,12 +58,13 @@ from ...cdb.nvidia.cpo_els_memmap import (
 )
 
 # Maps each per-laser CDB 0x9018 reply field-name prefix (0-indexed _<lane> suffix)
-# to the name it is published under, as "<name>_lane<N>" with N the absolute lane.
+# to the name it is published under, as "<name>_lane<N>" with N the absolute lane,
+# and to the reply capability bit the laser source sets when it fills the field.
 _ELS_LASER_DOM_SENSOR_RENAMES = (
-    (NVIDIA_CPO_ELS_LASER_MPD,    'laser_mpd'),
-    (NVIDIA_CPO_ELS_TEC_VOLTAGE,  'tec_voltage'),
-    (NVIDIA_CPO_ELS_LASER_HEALTH, 'health_value'),
-    (NVIDIA_CPO_ELS_TEC_HEALTH,   'tec_health_value'),
+    (NVIDIA_CPO_ELS_LASER_MPD,    'laser_mpd',        ELS_LASER_MON_CAP_BIT_LASER_MPD),
+    (NVIDIA_CPO_ELS_TEC_VOLTAGE,  'tec_voltage',      ELS_LASER_MON_CAP_BIT_TEC_VOLTAGE),
+    (NVIDIA_CPO_ELS_LASER_HEALTH, 'health_value',     ELS_LASER_MON_CAP_BIT_LASER_HEALTH),
+    (NVIDIA_CPO_ELS_TEC_HEALTH,   'tec_health_value', ELS_LASER_MON_CAP_BIT_TEC_HEALTH),
 )
 
 # Standard CMIS power and bias thresholds the laser source leaves unset: it has
@@ -224,21 +231,25 @@ class NvidiaCpoElsCmisApi(NvidiaCpoCdbTargetMixin, ElsfpApi):
 
         Each per-laser field is published as "<name>_lane<N>" with N the
         absolute lane, like the readings ElsfpApi publishes, and the module
-        power as ``power_consumption``. Cap/bank/mask framing bytes are dropped.
-        Returns None if the CDB read fails.
+        power as ``power_consumption``. A field is ``'N/A'`` unless the reply
+        capability byte flags it as filled. Cap/bank/mask framing bytes are
+        dropped. Returns None if the CDB read fails.
         """
         raw = self.get_els_laser_monitoring()
         if raw is None:
             return None
         if not raw:
             return {}
+        filled = raw.get(NVIDIA_CPO_ELS_LASER_MON_CAP, 0)
         result = {}
         first_lane = self._get_first_lane_for_bank()
-        for src_prefix, dst_prefix in _ELS_LASER_DOM_SENSOR_RENAMES:
+        for src_prefix, dst_prefix, cap_bit in _ELS_LASER_DOM_SENSOR_RENAMES:
             for lane in range(NUM_LASERS):
                 src_key = "%s_%d" % (src_prefix, lane)
                 if src_key in raw:
-                    result["%s_lane%d" % (dst_prefix, first_lane + lane)] = raw[src_key]
+                    result["%s_lane%d" % (dst_prefix, first_lane + lane)] = \
+                        raw[src_key] if filled & cap_bit else 'N/A'
         if NVIDIA_CPO_ELS_MODULE_POWER in raw:
-            result['power_consumption'] = raw[NVIDIA_CPO_ELS_MODULE_POWER]
+            result['power_consumption'] = raw[NVIDIA_CPO_ELS_MODULE_POWER] \
+                if filled & ELS_LASER_MON_CAP_BIT_MODULE_POWER else 'N/A'
         return result

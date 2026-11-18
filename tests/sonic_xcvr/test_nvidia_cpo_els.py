@@ -563,6 +563,7 @@ class TestGetElsLaserDomSensors:
     def test_partial_reply_only_emits_present_fields(self):
         """A partial raw reply emits only the keys present (no 'N/A' fillers)."""
         raw = {
+            NVIDIA_CPO_ELS_LASER_MON_CAP: 0x1F,
             NVIDIA_CPO_ELS_MODULE_POWER: 12.0,
             "%s_0" % NVIDIA_CPO_ELS_TEC_VOLTAGE: 2500,
             "%s_3" % NVIDIA_CPO_ELS_LASER_HEALTH: 250.0,
@@ -574,6 +575,35 @@ class TestGetElsLaserDomSensors:
             "tec_voltage_lane1":   2500,
             "health_value_lane4":  250.0,
         }
+
+    def test_fields_the_laser_source_does_not_fill_are_na(self):
+        """ELS FW 42.50 answers cap 0x13: no laser health and no TEC health."""
+        api = self._api_with_raw(self._decoded_reply(cap=0x13))
+        out = api.get_els_laser_dom_sensors()
+
+        assert out["power_consumption"] == 30.5
+        for lane in range(1, NUM_LASERS + 1):
+            assert out["laser_mpd_lane%d" % lane] == (1500 + lane - 1) / 1000.0
+            assert out["tec_voltage_lane%d" % lane] == 2500 + lane - 1
+            assert out["health_value_lane%d" % lane] == 'N/A'
+            assert out["tec_health_value_lane%d" % lane] == 'N/A'
+
+    @pytest.mark.parametrize("cap_bit, prefix", [
+        (0x01, "laser_mpd"),
+        (0x02, "tec_voltage"),
+        (0x04, "health_value"),
+        (0x08, "tec_health_value"),
+    ])
+    def test_each_field_follows_its_own_capability_bit(self, cap_bit, prefix):
+        api = self._api_with_raw(self._decoded_reply(cap=0x1F & ~cap_bit))
+        out = api.get_els_laser_dom_sensors()
+
+        for key, value in out.items():
+            assert (value == 'N/A') == key.startswith(prefix + "_lane"), key
+
+    def test_module_power_follows_its_capability_bit(self):
+        api = self._api_with_raw(self._decoded_reply(cap=0x0F))
+        assert api.get_els_laser_dom_sensors()["power_consumption"] == 'N/A'
 
     def test_the_readings_join_the_banked_dom_half(self):
         api = self._api_with_raw(self._decoded_reply())
