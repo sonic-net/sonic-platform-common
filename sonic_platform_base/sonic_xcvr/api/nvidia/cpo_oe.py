@@ -62,8 +62,9 @@ logger.addHandler(logging.NullHandler())
 
 # Maps each per-lane 0x9030 reply field-name prefix (0-indexed _<lane> suffix)
 # to its 0x9030 spec name with an oe_ prefix, published in the transceiver
-# status as "<name>_lane<N>" with N the lane within the bank (0-7), as the spec
-# numbers them.
+# status as "<name>_lane<N>". The 0x9030 reply numbers the lanes within the
+# bank from 0 (0-7); the published keys number them from 1 (1-8), like the
+# other lane keys of the port.
 _OE_TELEMETRY_STATUS_LANE_FIELDS = (
     (NVIDIA_CPO_OE_TLM_TX_PS_LANE_STATE,     'oe_tx_ps_state'),
     (NVIDIA_CPO_OE_TLM_RX_PS_LANE_STATE,     'oe_rx_ps_state'),
@@ -304,11 +305,11 @@ class NvidiaCpoOeCmisApi(NvidiaCpoCdbTargetMixin, CpoCmisApi, CdbCapableMixin):
     def get_oe_telemetry_status(self):
         """The per-lane 0x9030 fields of this port's lane bank.
 
-        Each field is under its 0x9030 spec name as "<name>_lane<N>", with N
-        the lane within the bank (0-7), and is ``'N/A'`` if the OE does not
-        answer.
+        Each field is under its 0x9030 spec name as "<name>_lane<N>", and is
+        ``'N/A'`` if the OE does not answer. The 0x9030 reply numbers the
+        lanes within the bank from 0 (0-7); N numbers them from 1 (1-8).
         """
         telemetry = self.get_oe_telemetry(OE_TELEMETRY_STATUS_REQUEST_MASK) or {}
-        return {"%s_lane%d" % (name, lane): telemetry.get("%s_%d" % (src, lane), 'N/A')
+        return {"%s_lane%d" % (name, lane + 1): telemetry.get("%s_%d" % (src, lane), 'N/A')
                 for src, name in _OE_TELEMETRY_STATUS_LANE_FIELDS
                 for lane in range(NUM_LANES)}
