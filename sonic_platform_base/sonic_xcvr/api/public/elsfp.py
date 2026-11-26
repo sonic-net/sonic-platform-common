@@ -623,6 +623,9 @@ class ElsfpApi(CmisCdbFw, XcvrApi, CdbCapableMixin):
         return info
 
     def get_elsfp_info_firmware_versions(self) -> dict:
+        # TODO: This reads the firmware revision from lower memory only. When the
+        # module advertises CDB support, read it with CDB command 0100h instead, and
+        # fall back to lower memory only for a module without CDB.
         active_fw_major = self.xcvr_eeprom.read(consts.ACTIVE_FW_MAJOR_REV)
         active_fw_minor = self.xcvr_eeprom.read(consts.ACTIVE_FW_MINOR_REV)
         inactive_fw_major = self.xcvr_eeprom.read(consts.INACTIVE_FW_MAJOR_REV)
