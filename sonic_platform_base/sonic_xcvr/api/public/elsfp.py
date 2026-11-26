@@ -63,7 +63,7 @@ class ElsfpApi(CmisCdbFw, XcvrApi, CdbCapableMixin):
     cache_enabled = True
 
     def __init__(self, xcvr_eeprom, cdb_mem_map=None,
-                 init_cdb_fw_handler=True):
+                 init_cdb_fw_handler=False):
         super(ElsfpApi, self).__init__(xcvr_eeprom)
         self._init_vendor_cdb_mem_map(cdb_mem_map)
         self._init_cdb_fw_handler = init_cdb_fw_handler

@@ -299,6 +299,7 @@ class TestNvidiaSpc6(object):
         # The laser source is reached for firmware operations, which are the
         # CMIS CDB ones, so the api has to carry the CDB firmware surface.
         assert isinstance(api, CmisCdbFw)
+        assert api._init_cdb_fw_handler is True
         # The factory identifies the source from lower memory before it
         # dispatches, for whichever vendor wants the answer. NVIDIA does not
         # need it - the engine's id already names both halves - so this only
