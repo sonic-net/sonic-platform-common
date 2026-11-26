@@ -574,20 +574,29 @@ class TestOeTelemetryInfoFirmwareAndStatus:
         api, _ = _api_with_reply()
         out = api.get_oe_telemetry_status()
         for lane in range(NUM_LANES):
-            assert out["oe_tx_ps_state_lane%d" % lane] == lane + 1
-            assert out["oe_rx_ps_state_lane%d" % lane] == lane + 1
-            assert out["oe_tx_ps_sub_lane%d" % lane] == 0x0100 + lane
-            assert out["oe_rx_ps_sub_lane%d" % lane] == 0x0200 + lane
-            assert out["oe_tx_hs_data_lane%d" % lane] == lane
-            assert out["oe_rx_hs_data_lane%d" % lane] == lane
-            assert out["oe_last_reason_opcode_lane%d" % lane] == lane
+            assert out["oe_tx_ps_state_lane%d" % (lane + 1)] == lane + 1
+            assert out["oe_rx_ps_state_lane%d" % (lane + 1)] == lane + 1
+            assert out["oe_tx_ps_sub_lane%d" % (lane + 1)] == 0x0100 + lane
+            assert out["oe_rx_ps_sub_lane%d" % (lane + 1)] == 0x0200 + lane
+            assert out["oe_tx_hs_data_lane%d" % (lane + 1)] == lane
+            assert out["oe_rx_hs_data_lane%d" % (lane + 1)] == lane
+            assert out["oe_last_reason_opcode_lane%d" % (lane + 1)] == lane
         assert len(out) == 7 * NUM_LANES
+
+    def test_status_lane_keys_count_from_one(self):
+        api, _ = _api_with_reply()
+        out = api.get_oe_telemetry_status()
+        names = ("oe_tx_ps_state", "oe_rx_ps_state", "oe_tx_ps_sub", "oe_rx_ps_sub",
+                 "oe_tx_hs_data", "oe_rx_hs_data", "oe_last_reason_opcode")
+        assert set(out) == {"%s_lane%d" % (name, lane)
+                            for name in names for lane in range(1, NUM_LANES + 1)}
+        assert not any(key.endswith("_lane0") for key in out)
 
     def test_status_na_for_fields_the_oe_does_not_flag(self):
         api, _ = _api_with_reply(capability=HW_CAPABILITY, valid=HW_VALID)
         out = api.get_oe_telemetry_status()
-        assert out["oe_last_reason_opcode_lane0"] == "N/A"
-        assert out["oe_tx_ps_state_lane0"] == 1
+        assert out["oe_last_reason_opcode_lane1"] == "N/A"
+        assert out["oe_tx_ps_state_lane1"] == 1
 
     def test_status_na_when_telemetry_unavailable(self):
         api, cdb = _api_with_reply()
@@ -624,11 +633,11 @@ class TestOeTelemetryPublishing:
 
     def test_banked_status_adds_dynamic_oe_telemetry(self):
         api = _new_oe_api_stub()
-        api.get_oe_telemetry_status = MagicMock(return_value={"oe_tx_ps_state_lane0": 5})
+        api.get_oe_telemetry_status = MagicMock(return_value={"oe_tx_ps_state_lane1": 5})
         with patch.object(CpoCmisApi, "get_banked_transceiver_status",
                           return_value={"DP1State": "DataPathActivated"}):
             assert api.get_banked_transceiver_status() == {
-                "DP1State": "DataPathActivated", "oe_tx_ps_state_lane0": 5,
+                "DP1State": "DataPathActivated", "oe_tx_ps_state_lane1": 5,
             }
 
     def test_vdm_real_values_carry_no_oe_telemetry(self):
