@@ -263,26 +263,32 @@ class TestChassisBase:
         err_neg = capsys.readouterr().err
         assert "PDB index -4 out of range (0-2)" in err_neg
 
-    def test_no_cpo_data(self):
+    @mock.patch("sonic_platform_base.chassis_base.syslog.syslog")
+    def test_no_cpo_data(self, mock_syslog):
         chassis = ChassisBase()
         self.mock_get_cpo_data.assert_called_once()
         assert chassis.get_num_cpos() == 0
+        mock_syslog.assert_not_called()
 
-    def test_cpo_lookup_failure_leaves_a_usable_chassis(self):
-        """A device that cannot be identified reports no CPO ports.
+    @mock.patch("sonic_platform_base.chassis_base.syslog.syslog")
+    def test_cpo_lookup_failure_leaves_a_usable_chassis(self, mock_syslog):
+        """A failed CPO lookup leaves a chassis without CPO ports, and says why.
 
-        Finding cpo.json means identifying the platform, which reads
-        machine.conf and can fall back to CONFIG_DB. Not every caller of
-        ChassisBase() can reach either, and such a caller still needs a
-        chassis it can use.
+        The caller still gets a chassis it can use, and the error is logged
+        so a CPO platform that came up without its CPO ports can be debugged.
         """
-        self.mock_get_cpo_data.side_effect = FileNotFoundError(
-            2, "No such file or directory", "/host/machine.conf")
+        self.mock_get_cpo_data.side_effect = ValueError(
+            "Unrecognized device_type: laser")
 
         chassis = ChassisBase()
 
         assert chassis.get_num_cpos() == 0
         assert chassis.get_all_cpos() == []
+        mock_syslog.assert_called_once()
+        priority, message = mock_syslog.call_args[0]
+        assert priority == chassis_base.syslog.LOG_ERR
+        assert "no CPO ports" in message
+        assert "Unrecognized device_type: laser" in message
 
     def test_cpo_data_base_class_not_implemented(self):
         self.mock_get_cpo_data.return_value = {"devices": {}, "interfaces": {}}
