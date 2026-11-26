@@ -769,3 +769,31 @@ def test_factory_style_instantiation():
     assert api.cdb_handler is not None
     assert api.cdb_handler.mem_map is cdb_mm
     assert api._get_bank_id() == 1
+
+
+OE_VDM_KEYS = {
+    "Laser Age [%]": "laser_age",
+    "TEC Current [%]": "tec_current",
+    "Laser Frequency Error [MHz]": "laser_frequency_err",
+    "ELS Input Power [dBm]": "els_input_power",
+}
+
+
+class TestVdmKeyMap:
+    @staticmethod
+    def _eeprom():
+        eeprom = MagicMock()
+        eeprom.mem_map.codes = CmisCodes
+        return eeprom
+
+    def test_oe_publishes_its_vdm_keys_as_basic_types(self):
+        api = NvidiaCpoOeCmisApi.__new__(NvidiaCpoOeCmisApi)
+        api.xcvr_eeprom = self._eeprom()
+        basic = api._get_vdm_key_to_db_prefix_map_by_observable_type('B')
+        assert OE_VDM_KEYS.items() <= basic.items()
+        assert basic["Laser Temperature [C]"] == "laser_temperature_media"
+
+    def test_public_cmis_does_not_publish_the_oe_vdm_keys(self):
+        api = CmisApi(self._eeprom())
+        assert not OE_VDM_KEYS.keys() & api._get_vdm_key_to_db_prefix_map().keys()
+        assert not OE_VDM_KEYS.keys() & api._get_vdm_key_to_db_prefix_map_by_observable_type('B').keys()

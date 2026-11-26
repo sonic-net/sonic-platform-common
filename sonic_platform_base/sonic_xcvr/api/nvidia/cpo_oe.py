@@ -29,6 +29,7 @@ import logging
 
 from ..cdb_capable_mixin import CdbCapableMixin
 from ...cpo.cmis import CpoCmisApi
+from ..public.cmis import CMIS_VDM_KEY_TO_DB_PREFIX_KEY_MAP
 from ...utils.cache import read_only_cached_api_return
 from .cpo_cdb import CDB_TARGET_OE, NvidiaCpoCdbTargetMixin
 from ...cdb.nvidia.cpo_oe_memmap import (
@@ -111,6 +112,14 @@ UNSUPPORTED_STATUS_FLAG_KEY_TEMPLATES = (
     'tx%dcdrlol_hostlane', 'tx%d_eq_fault', 'rx%dcdrlol',
 )
 
+# CMIS VDM keys the OE publishes on top of the public CMIS ones.
+NVIDIA_CPO_OE_DELTA_VDM_KEY_TO_DB_PREFIX_KEY_MAP = {
+    "Laser Age [%]" : "laser_age",
+    "TEC Current [%]" : "tec_current",
+    "Laser Frequency Error [MHz]" : "laser_frequency_err",
+    "ELS Input Power [dBm]" : "els_input_power",
+}
+
 
 class NvidiaCpoOeCmisApi(NvidiaCpoCdbTargetMixin, CpoCmisApi, CdbCapableMixin):
     CDB_TARGET = CDB_TARGET_OE
@@ -121,6 +130,9 @@ class NvidiaCpoOeCmisApi(NvidiaCpoCdbTargetMixin, CpoCmisApi, CdbCapableMixin):
 
     def _get_bank_id(self):
         return getattr(self.xcvr_eeprom.mem_map, 'bank', 0)
+
+    def _get_vdm_key_to_db_prefix_map(self):
+        return {**CMIS_VDM_KEY_TO_DB_PREFIX_KEY_MAP, **NVIDIA_CPO_OE_DELTA_VDM_KEY_TO_DB_PREFIX_KEY_MAP}
 
     def get_laser_temperature(self):
         return dict.fromkeys(('monitor value', 'high alarm', 'low alarm', 'high warn', 'low warn'), 'N/A')
