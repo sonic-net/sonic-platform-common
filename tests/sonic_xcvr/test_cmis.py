@@ -2134,6 +2134,7 @@ class TestCmis(object):
         # Callers that rely on the default, such as xcvrd through a platform
         # API built with CmisApi(eeprom), send no CDB firmware command.
         api = CmisApi(MagicMock())
+        assert api._init_cdb_fw_handler is False
         assert api.cdb_fw_hdlr is None
         api.enable_cdb_fw_handler()
         assert api._init_cdb_fw_handler is True
