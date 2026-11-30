@@ -617,7 +617,7 @@ class ChassisInfo(object):
 class ModuleInfo(object):
     """One line card, fabric card, supervisor or DPU."""
 
-    __slots__ = ('name', 'parent_name', 'key', 'parent_key', 'position_in_parent', 'presence', 'status', 'is_replaceable', 'model', 'serial', 'description', 'slot', 'type', 'oper_status', 'base_mac', 'dpu_id', 'maximum_consumed_power', 'midplane_ip', 'is_midplane_reachable', 'state_transition', 'name_text', 'presence_text', 'replaceable_text', 'slot_text', 'oper_status_text', )
+    __slots__ = ('name', 'parent_name', 'key', 'parent_key', 'position_in_parent', 'presence', 'status', 'is_replaceable', 'model', 'serial', 'description', 'slot', 'type', 'oper_status', 'base_mac', 'dpu_id', 'maximum_consumed_power', 'midplane_ip', 'is_midplane_reachable', 'state_transition', 'name_text', 'presence_text', 'replaceable_text', 'slot_text', 'oper_status_text', 'shutdown_allowed', )
 
     def __init__(self, **fields):
         """Keyword-only, and uniform across every row.
@@ -1306,9 +1306,10 @@ class ModuleInfoCols(object):
     REPLACEABLE_TEXT = 1 << 18
     SLOT_TEXT = 1 << 19
     OPER_STATUS_TEXT = 1 << 20
+    SHUTDOWN_ALLOWED = 1 << 21
 
     NONE = 0
-    ALL = 2097151
+    ALL = 4194303
 
 
 class PlatformApi(object):
@@ -1891,6 +1892,7 @@ class PlatformApi(object):
             replaceable_text=(_text(_shared2)) if cols & (1 << 18) else None,
             slot_text=(_text(_shared3)) if cols & (1 << 19) else None,
             oper_status_text=(_text(_shared4)) if cols & (1 << 20) else None,
+            shutdown_allowed=(_call(_get(dev, 'is_shutdown_allowed'))) if cols & (1 << 21) else None,
         )
 
     def _walk_module_info(self, cols):
@@ -2287,7 +2289,7 @@ class PlatformApi(object):
         """
         return self._walk_chassis_info(cols)[0]
 
-    def get_modules(self, cols=2097151):
+    def get_modules(self, cols=4194303):
         """Every ModuleInfo, in declared order.
 
         `cols` is a bit per declinable column (see `ModuleInfoCols` on the Rust
