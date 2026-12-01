@@ -20,6 +20,7 @@
 import contextlib
 import fcntl
 import os
+import stat
 import threading
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -265,6 +266,16 @@ class TestCdbLock(object):
             assert not is_free(path)
             assert is_free(str(tmp_path / 'cdb5.lock'))
         assert is_free(path)
+
+    def test_only_the_owner_can_open_the_lock_file(self, tmp_path):
+        # flock() also works on a read-only fd: a user who can read the file
+        # could hold the lock and block the CDB of the module.
+        els = api_on_device(NvidiaCpoElsCmisApi, str(tmp_path), 4)
+
+        with els.cdb_lock():
+            pass
+
+        assert stat.S_IMODE(os.stat(str(tmp_path / 'cdb4.lock')).st_mode) == 0o600
 
     def test_the_lock_waits_for_another_process(self, tmp_path):
         els = api_on_device(NvidiaCpoElsCmisApi, str(tmp_path), 6)

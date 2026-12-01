@@ -79,7 +79,7 @@ class CdbLock:
             return False
         try:
             if self._depth == 0:
-                fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o644)
+                fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
                 try:
                     if deadline is None:
                         fcntl.flock(fd, fcntl.LOCK_EX)
