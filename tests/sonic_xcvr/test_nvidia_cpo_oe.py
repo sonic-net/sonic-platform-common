@@ -26,6 +26,7 @@ from sonic_platform_base.sonic_xcvr.codes.public.cmis import CmisCodes
 from sonic_platform_base.sonic_xcvr.cdb.nvidia.cpo_oe_codes import NvidiaCpoOeCdbCodes
 from sonic_platform_base.sonic_xcvr.fields import cdb_consts
 from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_oe import NvidiaCpoOeMemMap
+from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis import CmisMemMap
 from sonic_platform_base.sonic_xcvr.cdb.nvidia.cpo_oe_memmap import (
     CDB_READ_OE_TELEMETRY_CMD,
     CDB_READ_OE_TELEMETRY_EPL_LEN,
@@ -98,6 +99,42 @@ class TestNvidiaCpoOeMemMap:
         from sonic_platform_base.sonic_xcvr.fields import consts
         field = mm.get_field(consts.ADMIN_INFO_FIELD)
         assert field is not None
+
+    def test_does_not_declare_pages_the_vmodule_does_not_serve(self):
+        for bank in range(4):
+            numbers = {page.page for page in NvidiaCpoOeMemMap(CmisCodes, bank=bank).pages}
+            assert 0x12 not in numbers
+            assert 0x13 not in numbers
+
+    def test_keeps_the_other_cmis_pages(self):
+        reference = CmisMemMap(CmisCodes, bank=1)
+        mm = NvidiaCpoOeMemMap(CmisCodes, bank=1)
+        assert [p.page for p in mm.pages] == \
+            [p.page for p in reference.pages if p.page not in (0x12, 0x13)]
+        assert {0x00, 0x01, 0x02, 0x10, 0x11, 0x2F, 0x9F} <= {p.page for p in mm.pages}
+
+    def test_fields_of_the_kept_pages_are_unchanged(self):
+        from sonic_platform_base.sonic_xcvr.fields import consts
+        reference = CmisMemMap(CmisCodes, bank=2)
+        mm = NvidiaCpoOeMemMap(CmisCodes, bank=2)
+        dropped = {consts.TRANS_LOOPBACK_FIELD, consts.LOOPBACK_CAPABILITY,
+                   consts.MEDIA_OUTPUT_LOOPBACK, consts.MEDIA_INPUT_LOOPBACK,
+                   consts.HOST_OUTPUT_LOOPBACK, consts.HOST_INPUT_LOOPBACK,
+                   consts.GRID_SPACING, consts.LASER_CONFIG_CHANNEL,
+                   consts.LASER_CURRENT_FREQ, consts.TX_CONFIG_POWER,
+                   consts.TUNING_IN_PROGRESS, consts.WAVELENGTH_UNLOCKED,
+                   consts.LASER_TUNING_DETAIL}
+        shared = {consts.MODULE_MONITORS_FIELD, consts.LANE_DATAPATH_STATUS_FIELD}
+
+        def layout(mem_map):
+            return {n: (f.get_offset(), f.get_size(), type(f))
+                    for n, f in mem_map._get_all_fields().items()}
+
+        before, after = layout(reference), layout(mm)
+        assert set(before) - set(after) == dropped
+        assert not set(after) - set(before)
+        assert {n: v for n, v in after.items() if n not in shared} == \
+            {n: before[n] for n in after if n not in shared}
 
 
 class TestCdbReadOeTelemetry:
