@@ -147,7 +147,7 @@ class DeviceNotFound(KeyError):
     """
 
 
-def _call(fn, default=None):
+def _call(fn, default=None, as_text=False):
     """Invoke a base-class getter, or say it is not there.
 
     Three ways a platform declines to answer, collapsed into one: the method
@@ -161,6 +161,8 @@ def _call(fn, default=None):
         r = fn()
     except NotImplementedError:
         return default
+    if as_text and r is not None:
+        return str(r)
     if r is None or r is NotImplementedError:
         return default
     return r
@@ -1892,7 +1894,7 @@ class PlatformApi(object):
             replaceable_text=(_text(_shared2)) if cols & (1 << 18) else None,
             slot_text=(_text(_shared3)) if cols & (1 << 19) else None,
             oper_status_text=(_text(_shared4)) if cols & (1 << 20) else None,
-            shutdown_allowed=(_call(_get(dev, 'is_shutdown_allowed'))) if cols & (1 << 21) else None,
+            shutdown_allowed=(_call(_get(dev, 'is_shutdown_allowed'), as_text=True)) if cols & (1 << 21) else None,
         )
 
     def _walk_module_info(self, cols):

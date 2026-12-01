@@ -3730,10 +3730,19 @@ def test_module_shutdown_permission_is_read_only_when_requested():
     api = PlatformApi(Chassis())
     cols = ModuleInfoCols.SHUTDOWN_ALLOWED
     assert api.get_modules(cols)[0].shutdown_allowed is None
-    for getter, expected in [(lambda: False, False), (lambda: True, True),
-                             (lambda: None, None), (unsupported, None)]:
+    # A non-boolean answer is published verbatim. Only the text "true"
+    # (case-insensitive) permits the CLI to change the module's admin state.
+    import enum
+
+    class Permission(enum.Enum):
+        ALLOWED = True
+
+    for answer in (False, True, 'False', 'N/A', 1, 0, '', Permission.ALLOWED, NotImplementedError):
+        module.is_shutdown_allowed = lambda: answer
+        assert api.get_modules(cols)[0].shutdown_allowed == str(answer)
+    for getter in (lambda: None, unsupported):
         module.is_shutdown_allowed = getter
-        assert api.get_modules(cols)[0].shutdown_allowed is expected
+        assert api.get_modules(cols)[0].shutdown_allowed is None
     module.is_shutdown_allowed = failed
     assert api.get_modules(ModuleInfoCols.NONE)[0].shutdown_allowed is None
     with pytest.raises(OSError, match='platform read failed'):

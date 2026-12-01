@@ -140,6 +140,9 @@ def _field(node, consts):
         if name == 'From':
             spec.from_ = args[0] if args else kw['path']
             spec.at = kw.get('at', args[1] if len(args) > 1 else None)
+            spec.as_text = kw.get('as_text', args[2] if len(args) > 2 else False)
+            if spec.as_text and (spec.base != 'str' or '.' in spec.getter or spec.at is not None):
+                raise ParseError('%s: as_text requires a direct string column' % spec.name)
         elif name == 'Parent':
             spec.is_parent = True
         elif name == 'Key':
