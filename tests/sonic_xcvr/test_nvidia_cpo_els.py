@@ -18,11 +18,10 @@ import contextlib
 #
 
 """Tests for the NVIDIA CPO External Laser Source (ELS) memmaps and API."""
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock
 
 import pytest
 
-from sonic_platform_base.sonic_xcvr.codes.public.cmis import CmisCodes
 from sonic_platform_base.sonic_xcvr.codes.nvidia.cpo_els import NvidiaCpoElsCodes
 from sonic_platform_base.sonic_xcvr.cdb.nvidia.cpo_els_codes import NvidiaCpoElsCdbCodes
 from sonic_platform_base.sonic_xcvr.fields import cdb_consts, consts
