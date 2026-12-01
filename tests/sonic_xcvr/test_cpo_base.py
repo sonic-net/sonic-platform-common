@@ -21,7 +21,6 @@ from sonic_platform_base.sonic_xcvr.cpo.cpo_optoe_base import OptoeOeBase, Optoe
 from sonic_platform_base.sonic_xcvr.cpo.oe import OeBase
 from sonic_platform_base.sonic_xcvr.cpo.elsfp import ElsfpBase
 from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis import CmisMemMap
-from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.elsfp.elsfp import ElsfpMemMap
 
 # These tests don't depend on the specific ids (the factory's create methods
 # are mocked); any valid id will do.
