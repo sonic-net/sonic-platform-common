@@ -29,6 +29,54 @@ class TestCmisMemMap:
 
     codes = CmisCodes
 
+    @staticmethod
+    def _field_layout(mem_map):
+        return {name: (field.get_offset(), field.get_size(), type(field))
+                for name, field in mem_map._get_all_fields().items()}
+
+    @staticmethod
+    def _mem_map_without(*pages, bank=0):
+        class Reduced(CmisMemMap):
+            UNSUPPORTED_PAGES = pages
+        return Reduced(CmisCodes, bank=bank)
+
+    def test_unsupported_pages_default_changes_nothing(self):
+        assert CmisMemMap.UNSUPPORTED_PAGES == ()
+        numbers = [page.page for page in CmisMemMap(self.codes).pages]
+        assert numbers == [0x00, 0x00, 0x01, 0x02, 0x10, 0x11, 0x12, 0x13, 0x2F, 0x9F]
+
+    def test_unsupported_pages_are_not_registered_and_the_others_are_kept(self):
+        mem_map = self._mem_map_without(0x12, 0x13, bank=1)
+        assert [page.page for page in mem_map.pages] == \
+            [0x00, 0x00, 0x01, 0x02, 0x10, 0x11, 0x2F, 0x9F]
+
+    def test_unsupported_page_fields_exclusive_to_it_are_absent(self):
+        mem_map = self._mem_map_without(0x13)
+        for name in (consts.TRANS_LOOPBACK_FIELD, consts.LOOPBACK_CAPABILITY,
+                     consts.MEDIA_OUTPUT_LOOPBACK, consts.HOST_INPUT_LOOPBACK):
+            with pytest.raises(KeyError):
+                mem_map.get_field(name)
+
+    def test_unsupported_page_leaves_the_shared_groups_with_the_other_pages_members(self):
+        """Page 12h shares Module Monitors with 01h and Lane Status with 11h."""
+        reference = CmisMemMap(self.codes)
+        mem_map = self._mem_map_without(0x12)
+
+        dropped = {name for page in reference.pages if page.page == 0x12
+                   for group in page.fields.values() for field in group
+                   for name in [field.name, *field.get_fields()]
+                   # Generic bit names (Bit4...) are shared by many fields
+                   if not name.startswith("Bit")}
+        shared = {consts.MODULE_MONITORS_FIELD, consts.LANE_DATAPATH_STATUS_FIELD}
+        expected = {k: v for k, v in self._field_layout(reference).items()
+                    if k not in dropped and k not in shared}
+        actual = self._field_layout(mem_map)
+
+        assert not dropped & set(actual)
+        assert {k: v for k, v in actual.items() if k not in shared} == expected
+        # The shared groups remain, still provided by the other pages.
+        assert shared <= set(actual)
+
     # The linear_offset() tests encode the optoe driver's linear addressing
     # contract: each bank is a 256-page (32 KiB) block in the EEPROM
     # file, and the lower 128 bytes of page 00h are not shifted.
