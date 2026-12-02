@@ -4391,3 +4391,120 @@ def test_change_event_invalidation_error_does_not_drop_batch_events(caplog):
     ]
     assert invalidated == [2]
     assert any('Failed to invalidate SFP 1' in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize('method, attr, ret, expected', [
+    ('sfp_get_presence', 'get_presence', 1, True),
+    ('sfp_is_replaceable', 'is_replaceable', True, True),
+    ('sfp_get_reset_status', 'get_reset_status', False, False),
+    ('sfp_get_lpmode', 'get_lpmode', True, True),
+    ('sfp_get_error_description', 'get_error_description', 'OK', 'OK'),
+    ('sfp_is_transceiver_vdm_supported', 'is_transceiver_vdm_supported', True, True),
+    ('sfp_is_vdm_statistic_supported', 'is_vdm_statistic_supported', False, False),
+    ('sfp_get_vdm_freeze_status', 'get_vdm_freeze_status', True, True),
+    ('sfp_get_vdm_unfreeze_status', 'get_vdm_unfreeze_status', False, False),
+    ('sfp_reset', 'reset', True, True),
+    ('sfp_freeze_vdm_stats', 'freeze_vdm_stats', True, True),
+    ('sfp_unfreeze_vdm_stats', 'unfreeze_vdm_stats', False, False),
+])
+def test_sfp_scalar_and_action_methods_forward_and_raise_when_missing(method, attr, ret, expected):
+    sfp = mock.Mock(spec=[attr])
+    getattr(sfp, attr).return_value = ret
+    assert getattr(sfp_facade(sfp), method)('sfp[0]') == expected
+    getattr(sfp, attr).assert_called_once_with()
+
+    empty_sfp = mock.Mock(spec=[])
+    with pytest.raises(NotImplementedError):
+        getattr(sfp_facade(empty_sfp), method)('sfp[0]')
+
+
+def test_sfp_get_type_and_missing_direct_methods():
+    sfp = mock.Mock(spec=['sfp_type'])
+    sfp.sfp_type = 'QSFP_DD'
+    assert sfp_facade(sfp).sfp_get_type('sfp[0]') == 'QSFP_DD'
+
+    empty_sfp = mock.Mock(spec=[])
+    api = sfp_facade(empty_sfp)
+    for method in (
+        'sfp_get_transceiver_info',
+        'sfp_get_transceiver_info_firmware_versions',
+        'sfp_get_transceiver_status',
+        'sfp_get_transceiver_status_flags',
+        'sfp_get_transceiver_dom_flags',
+        'sfp_get_transceiver_threshold_info',
+        'sfp_get_temperature',
+        'sfp_get_transceiver_pm',
+        'sfp_get_transceiver_vdm_real_value_basic',
+        'sfp_get_transceiver_vdm_real_value_statistic',
+        'sfp_get_transceiver_vdm_flags',
+        'sfp_get_transceiver_vdm_thresholds',
+        'sfp_remove_xcvr_api',
+    ):
+        with pytest.raises(NotImplementedError):
+            getattr(api, method)('sfp[0]')
+    with pytest.raises(NotImplementedError):
+        api.sfp_set_lpmode('sfp[0]', True)
+
+
+@pytest.mark.parametrize('method, attr, ret, expected, absent', [
+    ('sfp_is_flat_memory', 'is_flat_memory', True, True, None),
+    ('sfp_get_module_type_abbreviation', 'get_module_type_abbreviation', 'QSFP-DD', 'QSFP-DD', None),
+    ('sfp_is_coherent_module', 'is_coherent_module', False, False, None),
+    ('sfp_get_module_state', 'get_module_state', 'ModuleReady', 'ModuleReady', None),
+    ('sfp_get_cmis_rev', 'get_cmis_rev', '5.0', '5.0', None),
+    ('sfp_get_application_advertisement', 'get_application_advertisement', {'1': {'host_electrical_interface_id': '400GAUI-8'}}, '{"1": {"host_electrical_interface_id": "400GAUI-8"}}', 'null'),
+    ('sfp_get_datapath_state', 'get_datapath_state', {'DP1State': 'DPActivated'}, '{"DP1State": "DPActivated"}', 'null'),
+    ('sfp_get_config_datapath_hostlane_status', 'get_config_datapath_hostlane_status', {'ConfigStatusLane1': 'ConfigSuccess'}, '{"ConfigStatusLane1": "ConfigSuccess"}', 'null'),
+    ('sfp_get_dpinit_pending', 'get_dpinit_pending', {'DPInitPending1': False}, '{"DPInitPending1": false}', 'null'),
+])
+def test_sfp_decoder_methods_cover_present_absent_and_unimplemented(method, attr, ret, expected, absent):
+    decoder = mock.Mock(spec=[attr])
+    getattr(decoder, attr).return_value = ret
+    sfp = mock.Mock(spec=['get_xcvr_api'])
+    sfp.get_xcvr_api.return_value = decoder
+    api = sfp_facade(sfp)
+    assert getattr(api, method)('sfp[0]') == expected
+    getattr(decoder, attr).assert_called_once_with()
+
+    sfp.get_xcvr_api.return_value = None
+    assert getattr(api, method)('sfp[0]') == absent
+
+    sfp.get_xcvr_api.return_value = object()
+    with pytest.raises(NotImplementedError):
+        getattr(api, method)('sfp[0]')
+
+
+def test_sfp_set_xcvr_lpmode_handles_uninspectable_callable():
+    class OpaqueCallable:
+        def __call__(self, on):
+            return on
+
+    decoder = mock.Mock(spec=['set_lpmode'])
+    decoder.set_lpmode = OpaqueCallable()
+    sfp = mock.Mock(spec=['get_xcvr_api'])
+    sfp.get_xcvr_api.return_value = decoder
+    api = sfp_facade(sfp)
+    with mock.patch('sonic_platform_api._escape_hatch.inspect.signature', side_effect=ValueError('opaque')):
+        assert api.sfp_set_xcvr_lpmode('sfp[0]', True) is True
+
+
+@pytest.mark.parametrize('device_id', [True, 'bad', -1])
+def test_change_event_invalidation_ignores_non_physical_sfp_ids(device_id):
+    chassis = mock.Mock(spec=['get_sfp', 'get_change_event'])
+    chassis.get_change_event.return_value = True, {'sfp': {device_id: '1'}}
+    batch = PlatformApi(chassis).get_change_event(10)
+    assert batch.ok is True
+    assert len(batch.events) == 1
+    chassis.get_sfp.assert_not_called()
+
+
+def test_watchdog_and_sed_mgmt_return_none_when_subdevice_absent():
+    chassis = mock.Mock(spec=['get_watchdog', 'get_sed_mgmt'])
+    chassis.get_watchdog.return_value = None
+    chassis.get_sed_mgmt.return_value = None
+    api = PlatformApi(chassis)
+    assert api.arm_watchdog(30) is None
+    assert api.disarm_watchdog() is None
+    assert api.change_sed_password('pw') is None
+    assert api.reset_sed_password() is None
+
