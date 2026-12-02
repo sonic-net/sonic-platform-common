@@ -109,7 +109,7 @@ def test_routine_reporting_only_changes_for_matching_models(cmis_eeprom, configs
         query.assert_not_called()
 
         set_identity(data, "QUALIFIED", "OTHER")
-        query.return_value = {"result": (0, 0, 0, 0, 0, 0, 0, 0, "3.2.1", "2.1.0")}
+        query.return_value = {"status": True, "result": (0, 0, 0, 0, 0, 0, 0, 0, "3.2.1", "2.1.0")}
         control = XcvrApiFactory(reader, writer, lambda: configs[1]).create_xcvr_api()
         assert type(control) is CmisApi
         assert control.get_transceiver_info_firmware_versions() == {
