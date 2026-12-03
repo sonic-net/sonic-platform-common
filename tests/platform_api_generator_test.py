@@ -664,3 +664,16 @@ def test_leak_snapshot_schema_drift_stops_all_generators_before_writing(
         assert build_outputs.main(['--crate', backend, '--out-dir', str(output)]) == 1
     assert 'leak snapshot:' in capsys.readouterr().err
     assert not output.exists(), 'invalid contracts must not publish partial outputs'
+
+
+def test_only_on_makes_an_escape_hatch_resolve_its_key(tmp_path):
+    """An escape hatch that returns rows is not addressed by them."""
+    path = tmp_path / 'facade.pyi'
+    path.write_text(HEADER + GOOD_ROW + GOOD_API + '''
+    @platform_method(EscapeHatch(reason="a parent's own rows"))
+    def get_child_foos(self, key: DeviceKey, details: bool) -> list[Foo]: ...
+''')
+    model = parse_pyi.parse(str(path))
+    m = next(m for m in model.methods if m.name == 'get_child_foos')
+    assert generate._escape_body(m, model).split() == [
+        'return', 'self._hatch.get_child_foos(key,', 'details)']
