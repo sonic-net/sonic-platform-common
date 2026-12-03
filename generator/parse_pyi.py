@@ -141,8 +141,6 @@ def _field(node, consts):
             spec.from_ = args[0] if args else kw['path']
             spec.at = kw.get('at', args[1] if len(args) > 1 else None)
             spec.as_text = kw.get('as_text', args[2] if len(args) > 2 else False)
-            if spec.as_text and (spec.base != 'str' or '.' in spec.getter or spec.at is not None):
-                raise ParseError('%s: as_text requires a direct string column' % spec.name)
         elif name == 'Parent':
             spec.is_parent = True
         elif name == 'Key':
@@ -194,6 +192,12 @@ def _field(node, consts):
                                  ' "none" or "default"' % (spec.name, spec.unsupported_on))
         else:
             raise ParseError('%s: unknown field metadata %r' % (spec.name, name))
+    if spec.as_text:
+        if spec.base != 'str' or '.' in spec.getter or spec.at is not None:
+            raise ParseError('%s: as_text requires a direct string column' % spec.name)
+        if spec.narrowed or spec.with_name or spec.preserve_none:
+            raise ParseError('%s: as_text cannot be combined with Narrowed(), WithName()'
+                             ' or preserve_none' % spec.name)
     if spec.preserve_none and spec.narrowed:
         raise ParseError('%s: preserve_none cannot be combined with Narrowed()' % spec.name)
     return spec

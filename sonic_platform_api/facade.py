@@ -150,10 +150,10 @@ class DeviceNotFound(KeyError):
 def _call(fn, default=None, as_text=False):
     """Invoke a base-class getter, or say it is not there.
 
-    Three ways a platform declines to answer, collapsed into one: the method
-    is absent, it raises `NotImplementedError`, or it returns None.  A fourth
-    -- `return NotImplementedError`, which five base-class methods write and
-    which hands back a truthy class object -- is caught here too.
+    A missing getter, a raised `NotImplementedError`, or a returned None
+    yields the default. With `as_text=True`, return Python's `str()` of every
+    other answer, including a returned `NotImplementedError` class. In the
+    ordinary mode that class also yields the default.
     """
     if fn is None:
         return default
