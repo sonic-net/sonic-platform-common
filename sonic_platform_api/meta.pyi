@@ -46,6 +46,8 @@ class From:
 
     path: str
     at: Optional[int] = ...
+    # Publish a direct getter with str(value), as Python chassisd does.
+    as_text: bool = ...
 
 @dataclass(frozen=True)
 class Parent:

@@ -26,7 +26,7 @@ from typing import Annotated, ClassVar, Literal, Optional
 
 from .meta import (
     Calls, EscapeHatch, Flatten, FlattenSource, From, Key, Narrowed, Observed, On, Parent,
-    ParentKey, ReadIf, RowError, Snapshot, Unguarded, Unsupported, Via,
+    ParentKey, ReadIf, RowError, Snapshot, Unguarded, Unsupported, Via, WithName,
     platform_method,
 )
 from .types import Celsius, DeviceKey
@@ -643,3 +643,24 @@ def test_preserve_none_cannot_silently_disable_narrowed_calls(tmp_path):
                             'From("ThermalBase.get_temperature"), Narrowed(), '
                             'Unsupported(on="default", default=0.0, preserve_none=True)')
     refuses(tmp_path, body + GOOD_API, 'preserve_none cannot be combined with Narrowed()')
+
+
+@pytest.mark.parametrize('annotation', [
+    'int, From("DeviceBase.get_name", as_text=True)',
+    'str, From("DeviceBase.get_child.get_name", as_text=True)',
+    'str, From("DeviceBase.get_name", at=0, as_text=True)',
+])
+def test_as_text_requires_a_direct_string_column(tmp_path, annotation):
+    body = GOOD_ROW.replace('str, From("DeviceBase.get_name")', annotation)
+    refuses(tmp_path, body + GOOD_API, 'as_text requires a direct string column')
+
+
+@pytest.mark.parametrize('modifier', [
+    'Narrowed()', 'WithName()', 'Unsupported(on="default", default="unknown", preserve_none=True)',
+])
+@pytest.mark.parametrize('from_first', [True, False])
+def test_as_text_rejects_incompatible_getter_modifiers_in_either_order(tmp_path, modifier, from_first):
+    getter = 'From("DeviceBase.get_name", as_text=True)'
+    metadata = (getter, modifier) if from_first else (modifier, getter)
+    body = GOOD_ROW.replace('From("DeviceBase.get_name")', ', '.join(metadata))
+    refuses(tmp_path, body + GOOD_API, 'as_text cannot be combined with')

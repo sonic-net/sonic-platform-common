@@ -3708,6 +3708,47 @@ def test_power_budget_defaults_only_unsupported_getters(kind, method, field, ans
     assert getattr(rows[0], field) == expected
 
 
+def test_module_shutdown_permission_is_read_only_when_requested():
+    from sonic_platform_api.facade import ModuleInfoCols
+
+    class Module:
+        def get_name(self):
+            return 'DPU0'
+
+    module = Module()
+
+    class Chassis:
+        def get_all_modules(self):
+            return [module]
+
+    def unsupported():
+        raise NotImplementedError
+
+    def failed():
+        raise OSError('platform read failed')
+
+    api = PlatformApi(Chassis())
+    cols = ModuleInfoCols.SHUTDOWN_ALLOWED
+    assert api.get_modules(cols)[0].shutdown_allowed is None
+    # A non-boolean answer is published verbatim. Only the text "true"
+    # (case-insensitive) permits the CLI to change the module's admin state.
+    import enum
+
+    class Permission(enum.Enum):
+        ALLOWED = True
+
+    for answer in (False, True, 'False', 'N/A', 1, 0, '', Permission.ALLOWED, NotImplementedError):
+        module.is_shutdown_allowed = lambda: answer
+        assert api.get_modules(cols)[0].shutdown_allowed == str(answer)
+    for getter in (lambda: None, unsupported):
+        module.is_shutdown_allowed = getter
+        assert api.get_modules(cols)[0].shutdown_allowed is None
+    module.is_shutdown_allowed = failed
+    assert api.get_modules(ModuleInfoCols.NONE)[0].shutdown_allowed is None
+    with pytest.raises(OSError, match='platform read failed'):
+        api.get_modules(cols)
+
+
 def test_module_publication_keeps_unknown_status_and_slot_spellings():
     from sonic_platform_api.facade import ModuleInfoCols
     calls = []
