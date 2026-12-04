@@ -59,6 +59,8 @@ IND = ' ' * 8
 
 def _py_base_call(f):
     """The call that produces the field's raw answer, before `at` slices it."""
+    if f.as_text:
+        return "_call(_get(dev, %r), as_text=True)" % f.getter
     call = 'dev'
     hops = f.getter.split('.')
     for i, hop in enumerate(hops):
@@ -259,7 +261,7 @@ def _py_field_expr(f, enums=()):
     if f.at is not None:
         call = '_at(%s, %d)' % (call, f.at)
 
-    if f.base in enums or f.base == 'str':
+    if not f.as_text and (f.base in enums or f.base == 'str'):
         call = '_text(%s)' % call
 
     if f.truthy:
