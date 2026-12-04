@@ -1693,6 +1693,48 @@ No Errors Logged
 Read Self-test Log failed: Invalid Field in Command (0x002)
 """
 
+output_atp_sata_no_248_ssd="""smartctl 7.4 2023-08-01 r5530 [x86_64-linux-6.12.41+deb13-sonic-amd64] (local build)
+Copyright (C) 2002-23, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Device Model:     ATP SATA III M.2 2242
+Serial Number:    26020146-000075
+LU WWN Device Id: 0 000000 000000000
+Firmware Version: SBFMT1.3
+User Capacity:    128,035,676,160 bytes [128 GB]
+Sector Size:      512 bytes logical/physical
+Rotation Rate:    Solid State Device
+Form Factor:      M.2
+TRIM Command:     Available
+Device is:        Not in smartctl database 7.3/5528
+ATA Version is:   ACS-4 (minor revision not indicated)
+SATA Version is:  SATA 3.2, 6.0 Gb/s (current: 6.0 Gb/s)
+Local Time is:    Mon Apr 13 22:27:37 2026 UTC
+SMART support is: Available - device has SMART capability.
+SMART support is: Enabled
+
+=== START OF READ SMART DATA SECTION ===
+SMART overall-health self-assessment test result: PASSED
+
+SMART Attributes Data Structure revision number: 16
+Vendor Specific SMART Attributes with Thresholds:
+ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE
+  1 Raw_Read_Error_Rate     0x000b   100   100   050    Pre-fail  Always       -       0
+  9 Power_On_Hours          0x0012   100   100   000    Old_age   Always       -       757
+ 12 Power_Cycle_Count       0x0012   100   100   000    Old_age   Always       -       17
+168 Unknown_Attribute       0x0012   100   100   000    Old_age   Always       -       0
+170 Unknown_Attribute       0x0003   100   100   010    Pre-fail  Always       -       25
+173 Unknown_Attribute       0x0012   100   100   000    Old_age   Always       -       327686
+192 Power-Off_Retract_Count 0x0012   100   100   000    Old_age   Always       -       17
+194 Temperature_Celsius     0x0023   067   067   000    Pre-fail  Always       -       33 (Min/Max 33/33)
+218 Unknown_Attribute       0x000b   100   100   050    Pre-fail  Always       -       0
+231 Unknown_SSD_Attribute   0x0013   100   100   000    Pre-fail  Always       -       99
+241 Total_LBAs_Written      0x0012   100   100   000    Old_age   Always       -       225
+
+SMART Error Log Version: 1
+No Errors Logged
+"""
+
 class TestSsd:
     @mock.patch('sonic_platform_base.sonic_storage.ssd.SsdUtil._execute_shell', mock.MagicMock(return_value=output_nvme_ssd))
     def test_nvme_ssd(self):
@@ -1983,6 +2025,19 @@ class TestSsd:
         assert(atp_ssd.get_disk_io_reads() == '75560121447')
         assert(atp_ssd.get_disk_io_writes() == '77937125888')
         assert(atp_ssd.get_reserved_blocks() == 'N/A')
+
+    @mock.patch('sonic_platform_base.sonic_storage.ssd.SsdUtil._execute_shell', mock.MagicMock(return_value=output_atp_sata_no_248_ssd))
+    def test_atp_sata_ssd_without_id_248(self):
+        # ATP SATA SSD that reports health only in generic ID 231 (no ID 248):
+        # the ATP vendor parser must not overwrite the generic health with N/A
+        atp_ssd = SsdUtil('/dev/sda')
+        assert(atp_ssd.get_health() == '99')
+        assert(atp_ssd.get_model() == 'ATP SATA III M.2 2242')
+        assert(atp_ssd.get_firmware() == 'SBFMT1.3')
+        assert(atp_ssd.get_temperature() == '33')
+        assert(atp_ssd.get_serial() == '26020146-000075')
+        assert(atp_ssd.get_disk_io_writes() == '225')
+        assert(atp_ssd.get_reserved_blocks() == '25')
 
     @mock.patch('sonic_platform_base.sonic_storage.ssd.SsdUtil._execute_shell', mock.MagicMock(return_value=output_atp_nvme_ssd))
     def test_atp_nvme_ssd(self):
