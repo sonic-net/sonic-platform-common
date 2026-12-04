@@ -30,6 +30,54 @@ class TestCmisMemMap:
 
     codes = CmisCodes
 
+    @staticmethod
+    def _field_layout(mem_map):
+        return {name: (field.get_offset(), field.get_size(), type(field))
+                for name, field in mem_map._get_all_fields().items()}
+
+    @staticmethod
+    def _mem_map_without(*pages, bank=0):
+        class Reduced(CmisMemMap):
+            UNSUPPORTED_PAGES = pages
+        return Reduced(CmisCodes, bank=bank)
+
+    def test_unsupported_pages_default_changes_nothing(self):
+        assert CmisMemMap.UNSUPPORTED_PAGES == ()
+        numbers = [page.page for page in CmisMemMap(self.codes).pages]
+        assert numbers == [0x00, 0x00, 0x01, 0x02, 0x10, 0x11, 0x12, 0x13, 0x2F, 0x9F]
+
+    def test_unsupported_pages_are_not_registered_and_the_others_are_kept(self):
+        mem_map = self._mem_map_without(0x12, 0x13, bank=1)
+        assert [page.page for page in mem_map.pages] == \
+            [0x00, 0x00, 0x01, 0x02, 0x10, 0x11, 0x2F, 0x9F]
+
+    def test_unsupported_page_fields_exclusive_to_it_are_absent(self):
+        mem_map = self._mem_map_without(0x13)
+        for name in (consts.TRANS_LOOPBACK_FIELD, consts.LOOPBACK_CAPABILITY,
+                     consts.MEDIA_OUTPUT_LOOPBACK, consts.HOST_INPUT_LOOPBACK):
+            with pytest.raises(KeyError):
+                mem_map.get_field(name)
+
+    def test_unsupported_page_leaves_the_shared_groups_with_the_other_pages_members(self):
+        """Page 12h shares Module Monitors with 01h and Lane Status with 11h."""
+        reference = CmisMemMap(self.codes)
+        mem_map = self._mem_map_without(0x12)
+
+        dropped = {name for page in reference.pages if page.page == 0x12
+                   for group in page.fields.values() for field in group
+                   for name in [field.name, *field.get_fields()]
+                   # Generic bit names (Bit4...) are shared by many fields
+                   if not name.startswith("Bit")}
+        shared = {consts.MODULE_MONITORS_FIELD, consts.LANE_DATAPATH_STATUS_FIELD}
+        expected = {k: v for k, v in self._field_layout(reference).items()
+                    if k not in dropped and k not in shared}
+        actual = self._field_layout(mem_map)
+
+        assert not dropped & set(actual)
+        assert {k: v for k, v in actual.items() if k not in shared} == expected
+        # The shared groups remain, still provided by the other pages.
+        assert shared <= set(actual)
+
     # The linear_offset() tests encode the optoe driver's linear addressing
     # contract: each bank is a 256-page (32 KiB) block in the EEPROM
     # file, and the lower 128 bytes of page 00h are not shifted.
@@ -320,7 +368,7 @@ class TestCmis(object):
             # make every later get_cmis_rev() caller see this revision.
             del self.api.get_cmis_rev
 
-    @patch("sonic_platform_base.sonic_xcvr.api.public.cmis.time.sleep", MagicMock())
+    @patch("sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep", MagicMock())
     def test_read_password_cmd_result_polls_past_in_progress(self):
         """_read_password_cmd_result polls past 'in progress'/unreadable states"""
         self.api.xcvr_eeprom.read = MagicMock(side_effect=[
@@ -331,7 +379,7 @@ class TestCmis(object):
         assert self.api._read_password_cmd_result() == consts.PASSWORD_RESULT_HOST_ACCEPTED
         assert self.api.xcvr_eeprom.read.call_count == 3
 
-    @patch("sonic_platform_base.sonic_xcvr.api.public.cmis.time.sleep", MagicMock())
+    @patch("sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep", MagicMock())
     def test_read_password_cmd_result_timeout(self):
         """_read_password_cmd_result returns None when the result never resolves"""
         self.api.xcvr_eeprom.read = MagicMock(return_value=consts.PASSWORD_RESULT_IN_PROGRESS)
@@ -2130,6 +2178,15 @@ class TestCmis(object):
         self.api._init_cdb_fw_handler = True
         assert self.api.get_status_code() == expected
 
+    def test_cdb_fw_handler_is_off_by_default(self):
+        # Callers that rely on the default, such as xcvrd through a platform
+        # API built with CmisApi(eeprom), send no CDB firmware command.
+        api = CmisApi(MagicMock())
+        assert api._init_cdb_fw_handler is False
+        assert api.cdb_fw_hdlr is None
+        api.enable_cdb_fw_handler()
+        assert api._init_cdb_fw_handler is True
+
     def _setup_cdb_fw_hdlr(self):
         mock_fw_hdlr = MagicMock()
         self.api._cdb_fw_hdlr = mock_fw_hdlr
@@ -2600,6 +2657,126 @@ class TestCmis(object):
         assert result[0] is False
         assert 'CDB download failed' in result[1]
         mock_fw_hdlr.abort_fw_download.assert_called_once()
+
+    @patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep')
+    def test_module_fw_download_epl_page_write_fail(self, mock_sleep):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.start_fw_download.return_value = True
+        mock_fw_hdlr.write_epl_pages.side_effect = AssertionError('Failed to write EPL page 0xa0 of the module')
+        from unittest.mock import mock_open
+        m = mock_open(read_data=b'\x00' * 256)
+        m.return_value.seek = MagicMock()
+        m.return_value.tell = MagicMock(return_value=256)
+        with patch('builtins.open', m):
+            result = self.api.module_fw_download(112, 2048, False, True, 2048, '/tmp/fw.bin')
+        assert result[0] is False
+        assert 'CDB download failed at block address 0x0: Failed to write EPL page 0xa0 of the module' in result[1]
+        mock_fw_hdlr.write_epl_block.assert_not_called()
+
+    @pytest.mark.parametrize("lplonly_flag, write_method", [(True, 'write_lpl_block'), (False, 'write_epl_block')])
+    def test_module_fw_write_blocks_iter_yields_each_block(self, lplonly_flag, write_method):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        getattr(mock_fw_hdlr, write_method).return_value = True
+        from unittest.mock import mock_open
+        m = mock_open(read_data=b'\x00' * 256)
+        m.return_value.seek = MagicMock()
+        m.return_value.tell = MagicMock(return_value=400)
+        with patch('builtins.open', m):
+            blocks = list(self.api.module_fw_write_blocks_iter('/tmp/fw.bin', 112, 128, lplonly_flag))
+        block_size = cdb_consts.LPL_MAX_PAYLOAD_SIZE if lplonly_flag else 128
+        expected = []
+        remaining = 400 - 112
+        while remaining > 0:
+            expected.append(min(remaining, block_size))
+            remaining -= expected[-1]
+        assert blocks == expected
+        assert getattr(mock_fw_hdlr, write_method).call_count == len(expected)
+        mock_fw_hdlr.abort_fw_download.assert_not_called()
+
+    def test_module_fw_write_blocks_iter_aborts_on_failure(self):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.write_lpl_block.side_effect = [True, False]
+        mock_fw_hdlr.get_cmd_status_code.return_value = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: True,
+            cdb_consts.CDB1_STATUS: 0x05,
+        }
+        from unittest.mock import mock_open
+        m = mock_open(read_data=b'\x00' * 256)
+        m.return_value.seek = MagicMock()
+        m.return_value.tell = MagicMock(return_value=112 + 3 * cdb_consts.LPL_MAX_PAYLOAD_SIZE)
+        written = []
+        with patch('builtins.open', m):
+            with pytest.raises(RuntimeError, match='CDB download failed. CDB Status: 69'):
+                for count in self.api.module_fw_write_blocks_iter('/tmp/fw.bin', 112, 2048, True):
+                    written.append(count)
+        assert written == [cdb_consts.LPL_MAX_PAYLOAD_SIZE]
+        mock_fw_hdlr.abort_fw_download.assert_called_once()
+
+    def _fail_second_lpl_block(self, mock_fw_hdlr):
+        mock_fw_hdlr.write_lpl_block.side_effect = [True, False]
+        failed = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: True,
+            cdb_consts.CDB1_STATUS: 0x05,
+        }
+        aborted = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x01,
+        }
+        # The Abort overwrites the status of the failed block write.
+        mock_fw_hdlr.get_cmd_status_code.side_effect = \
+            lambda: aborted if mock_fw_hdlr.abort_fw_download.called else failed
+        from unittest.mock import mock_open
+        m = mock_open(read_data=b'\x00' * 256)
+        m.return_value.seek = MagicMock()
+        m.return_value.tell = MagicMock(return_value=112 + 3 * cdb_consts.LPL_MAX_PAYLOAD_SIZE)
+        with patch('builtins.open', m):
+            with pytest.raises(RuntimeError) as excinfo:
+                list(self.api.module_fw_write_blocks_iter('/tmp/fw.bin', 112, 2048, True))
+        return str(excinfo.value)
+
+    def test_module_fw_write_blocks_iter_reports_the_failed_block_status(self):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.is_abort_supported = True
+        mock_fw_hdlr.wait_for_cdb_status.return_value = [True, {}]
+        mock_fw_hdlr.abort_fw_download.return_value = True
+
+        assert self._fail_second_lpl_block(mock_fw_hdlr) == 'CDB download failed. CDB Status: 69'
+        mock_fw_hdlr.abort_fw_download.assert_called_once_with()
+
+    def test_module_fw_write_blocks_iter_no_abort_when_not_supported(self):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.is_abort_supported = False
+
+        assert 'CDB Status: 69' in self._fail_second_lpl_block(mock_fw_hdlr)
+        mock_fw_hdlr.wait_for_cdb_status.assert_not_called()
+        mock_fw_hdlr.abort_fw_download.assert_not_called()
+
+    def test_module_fw_write_blocks_iter_no_abort_when_cdb_busy(self):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.is_abort_supported = True
+        mock_fw_hdlr.wait_for_cdb_status.return_value = [False, None]
+
+        assert 'CDB Status: 69' in self._fail_second_lpl_block(mock_fw_hdlr)
+        mock_fw_hdlr.abort_fw_download.assert_not_called()
+
+    def test_module_fw_start_download_no_abort_when_not_supported(self):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.is_abort_supported = False
+        mock_fw_hdlr.start_fw_download.return_value = False
+        mock_fw_hdlr.get_cmd_status_code.return_value = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: True,
+            cdb_consts.CDB1_STATUS: 0x04,
+        }
+
+        success, txt = self.api.module_fw_start_download('/tmp/fw.bin')
+
+        assert success is False
+        assert 'FW_start_status 68' in txt
+        mock_fw_hdlr.abort_fw_download.assert_not_called()
 
     @patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep')
     def test_module_fw_download_complete_fail(self, mock_sleep):
@@ -4018,6 +4195,12 @@ class TestCmis(object):
             except:
                 assert 0, traceback.format_exc()
             run_num -= 1
+
+    def test_get_transceiver_info_after_power_up_not_implemented_by_default(self):
+        with patch.object(self.api.xcvr_eeprom, 'read') as mock_read:
+            with pytest.raises(NotImplementedError):
+                self.api.get_transceiver_info_after_power_up()
+            mock_read.assert_not_called()
 
     def test_get_transceiver_info_firmware_versions(self):
         self.api.is_cdb_supported = MagicMock()
