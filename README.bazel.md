@@ -95,13 +95,11 @@ cache restoration; it does not replace the full runtime or hardware tests.
 ## Dependency locks and evidence
 
 The committed `requirements_lock.txt` files pin Python packages and hashes.
-Regenerate intentionally with uv 0.12.18 for Python 3.13:
+Regenerate intentionally with uv for Python 3.13, from the repository root. uv keeps the pins already in a lock and writes the command into its header, which Renovate reads to update the lock with its source file, so keep the options Renovate accepts: `--option=value`, and no `--no-header` or `--no-annotate`:
 
 ```sh
-uv pip compile --generate-hashes --python-version 3.13 --no-annotate --no-header \
-  --output-file requirements_lock.txt requirements.in
-uv pip compile --generate-hashes --python-version 3.13 --no-annotate --no-header \
-  --output-file tests/bazel/requirements_lock.txt tests/bazel/requirements.in
+uv pip compile --generate-hashes --python-version=3.13 requirements.in --output-file=requirements_lock.txt
+uv pip compile --generate-hashes --python-version=3.13 tests/bazel/requirements.in --output-file=tests/bazel/requirements_lock.txt
 ```
 
 `MODULE.bazel.lock` is generated in each root and ignored. CI retains both locks,
