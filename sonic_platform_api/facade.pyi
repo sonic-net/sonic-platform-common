@@ -672,6 +672,7 @@ class ModuleInfo:
     replaceable_text: Annotated[Optional[str], From("DeviceBase.is_replaceable")]
     slot_text: Annotated[Optional[str], From("ModuleBase.get_slot")]
     oper_status_text: Annotated[Optional[str], From("ModuleBase.get_oper_status")]
+    shutdown_allowed: Annotated[Optional[str], From("ModuleBase.is_shutdown_allowed", as_text=True)]
 
     def __init__(self, **fields: object) -> None:
         """Keyword-only, as every row is."""

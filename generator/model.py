@@ -65,6 +65,7 @@ class FieldSpec:
     optional: bool
     from_: Optional[str] = None       # 'ThermalBase.get_temperature'
     at: Optional[int] = None          # slot of a tuple return
+    as_text: bool = False             # keep the Python str() spelling for publication
     is_parent: bool = False           # filled by the flatten plan, not by a call
     is_key: bool = False              # the row's DeviceKey, built by the traversal
     is_parent_key: bool = False       # the parent's DeviceKey, None for the chassis
