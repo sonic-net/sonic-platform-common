@@ -781,10 +781,10 @@ class ElsfpApi(XcvrApi):
 
     def get_banked_elsfp_status(self, status_flags: typing.Optional[dict] = None) -> dict:
         """
-        A lane's fault (warning) code is only valid while the lane's fault
-        (warning) flag is set. Given 'status_flags' (the dict returned by
-        get_banked_elsfp_status_flags()), a lane whose flag is clear reports no
-        fault (no warning) whatever its code byte holds.
+        A lane's fault/warning code is only valid while the lane's fault/warning
+        flag is set. Given 'status_flags' (the dict returned by
+        get_banked_elsfp_status_flags()), a lane whose fault/warning flag is
+        clear reports no fault/warning whatever its code byte holds.
 
         The flags are clear-on-read, so they are never read here: without
         'status_flags' the code bytes are reported as they are.
