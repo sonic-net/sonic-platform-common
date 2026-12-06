@@ -1176,13 +1176,6 @@ class TestElsfpStatus:
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 166 + bank, bank)] = 0b0000_0011  # lanes 1 and 2
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 174 + bank, bank)] = 0b0000_0001  # lane 1
 
-    def _expected_without_codes(self):
-        return {
-            **self.EXPECTED_BANKED_STATUS,
-            **{"fault_code_lane%d" % lane: "No alarm detected" for lane in range(1, 9)},
-            **{"warning_code_lane%d" % lane: "No warning detected" for lane in range(1, 9)},
-        }
-
     def test_get_non_banked_elsfp_status(self, mem_eeprom, api):
         self._populate_status(mem_eeprom)
         assert api.get_non_banked_elsfp_status() == self.EXPECTED_NON_BANKED_STATUS
@@ -1208,7 +1201,12 @@ class TestElsfpStatus:
         self._populate_status(mem_eeprom)
         self._clear_flags_with_vendor_codes(mem_eeprom)
         status_flags = api.get_banked_elsfp_status_flags()
-        assert api.get_banked_elsfp_status(status_flags) == self._expected_without_codes()
+        assert api.get_banked_elsfp_status(status_flags) == {
+            **self.EXPECTED_BANKED_STATUS,
+            "fault_code_lane1": "No alarm detected",
+            "fault_code_lane2": "No alarm detected",
+            "warning_code_lane1": "No warning detected",
+        }
 
     def test_get_banked_elsfp_status_without_flags_reports_the_code_bytes(self, mem_eeprom, api):
         """Without flags the code bytes are reported as they are, and the clear-on-read flags are not read."""
@@ -1230,8 +1228,14 @@ class TestElsfpStatus:
         status_flags = {"%s_lane%d" % (name, lane): False
                         for name in ("fault_flag", "warning_flag") for lane in range(1, 9)}
         with patch.object(api, "get_banked_elsfp_status_flags") as read_flags:
-            assert api.get_banked_elsfp_status(status_flags) == self._expected_without_codes()
+            status = api.get_banked_elsfp_status(status_flags)
         read_flags.assert_not_called()
+        assert status == {
+            **self.EXPECTED_BANKED_STATUS,
+            "fault_code_lane1": "No alarm detected",
+            "fault_code_lane2": "No alarm detected",
+            "warning_code_lane1": "No warning detected",
+        }
 
     def test_get_elsfp_status(self, mem_eeprom, api):
         self._populate_status(mem_eeprom)
