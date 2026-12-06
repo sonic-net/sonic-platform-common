@@ -67,7 +67,7 @@ class CmisPage(XcvrMemMap):
         Each key in self.fields becomes both the setattr name on memmap and the
         RegGroupField.name. If memmap already carries a RegGroupField under the
         same key (from a previously-registered page), this page's contributions
-        are merged in and the field list is re-sorted by offset to preserve the
+        are merged in. Members are always sorted by offset to preserve the
         RegGroupField invariant (first member must have the smallest offset).
         """
         for key, contribs in self.fields.items():
@@ -75,7 +75,7 @@ class CmisPage(XcvrMemMap):
                 continue
             existing = getattr(memmap, key, None)
             field_key = key
-            field_values = contribs
+            field_values = sorted(contribs, key=lambda f: f.get_offset())
             if isinstance(existing, RegGroupField):
                 field_key = existing.name
                 field_values = sorted(
