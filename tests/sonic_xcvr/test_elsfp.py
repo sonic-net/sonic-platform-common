@@ -1221,6 +1221,21 @@ class TestElsfpStatus:
             "warning_code_lane1": "No warning detected",
         }
 
+    def test_get_banked_elsfp_status_gates_codes_on_own_lane_group_flags(self):
+        """A bank 1 API gates the codes of lanes 9-16 on the flags of lanes 9-16."""
+        eeprom = InMemoryEeprom(ElsfpMemMap(ElsfpCodes, bank=1), num_banks=4)
+        api = ElsfpApi(eeprom.eeprom)
+        self._populate_status(eeprom, bank=1)
+        status_flags = api.get_banked_elsfp_status_flags()
+
+        def bank1_key(key):
+            name, lane = key.rsplit("_lane", 1)
+            return "%s_lane%d" % (name, int(lane) + CMIS_LANES_PER_BANK)
+
+        assert api.get_banked_elsfp_status(status_flags) == {
+            bank1_key(key): value for key, value in self.EXPECTED_BANKED_STATUS.items()
+        }
+
     def test_get_elsfp_status(self, mem_eeprom, api):
         self._populate_status(mem_eeprom)
         assert api.get_elsfp_status() == {
