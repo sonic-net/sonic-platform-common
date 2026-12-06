@@ -37,7 +37,6 @@ temperature (Custom Monitor) and voltage thresholds are the ELS's.
 """
 
 from ..public.cmis.pages import (
-    ADMINISTRATIVE_PAGE,
     CmisPage,
     CmisAdministrativeLowerPage,
     CmisAdministrativeUpperPage,
@@ -66,21 +65,6 @@ NVIDIA_ELS_CUSTOM_MON_THRESHOLDS_FIELD = "NvidiaElsCustomMonThresholds"
 NVIDIA_ELS_MODULE_STATE_FIELD = "NvidiaElsModuleState"
 NVIDIA_ELS_VOLTAGE_FIELD = "NvidiaElsVoltage"
 NVIDIA_ELS_VOLTAGE_THRESHOLDS_FIELD = "NvidiaElsVoltageThresholds"
-
-class NvidiaCpoElsB0MirrorPage(CmisAdministrativeLowerPage):
-    """CMIS lower-memory fields mirrored into the upper half of a vendor page.
-
-    The B0 mirror reproduces the standard lower-memory layout (offsets 0-127)
-    at offsets 128-255 of the vendor page, so shift sub-128 offsets up before
-    delegating to the standard addressing. Standard usage at
-    ``ADMINISTRATIVE_PAGE`` is unaffected.
-    """
-
-    def getaddr(self, offset, page_size=128):
-        if self._page != ADMINISTRATIVE_PAGE and offset < 128:
-            offset += 128
-        return super(NvidiaCpoElsB0MirrorPage, self).getaddr(offset, page_size)
-
 
 class NvidiaCpoElsModuleStatePage(CmisPage):
     """Live CMIS module state at page 0x00 byte 3, bits 1-3.
@@ -156,7 +140,7 @@ class NvidiaCpoElsCmisMemMap(CmisFlatMemMap):
         self.pages = []
 
         self.add_pages(
-            NvidiaCpoElsB0MirrorPage(codes, page=NVIDIA_ELS_MODULE_STATUS_PAGE),
+            CmisAdministrativeLowerPage(codes, page=NVIDIA_ELS_MODULE_STATUS_PAGE),
             CmisAdministrativeUpperPage(codes, page=NVIDIA_ELS_IDENTITY_PAGE),
             CmisAdvertisingPage(codes,         page=NVIDIA_ELS_ADVERTISING_PAGE),
             CmisThresholdsPage(codes,          page=NVIDIA_ELS_THRESHOLDS_PAGE),
