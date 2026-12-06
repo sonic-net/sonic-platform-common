@@ -1171,7 +1171,7 @@ class TestElsfpStatus:
         # Lane 1: APC fault, ACC warning. Lane 2: ACC fault, no warning.
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 212, bank)] = 0x21
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 213, bank)] = 0x02
-        # Bytes 166 + bank / 174 + bank: the per-lane fault / warning flags that
+        # Bytes 166 + bank / 174 + bank: the per-lane fault/warning flags that
         # make those codes valid.
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 166 + bank, bank)] = 0b0000_0011  # lanes 1 and 2
         mem_eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 174 + bank, bank)] = 0b0000_0001  # lane 1
@@ -1204,7 +1204,7 @@ class TestElsfpStatus:
         assert api.get_banked_elsfp_status(status_flags) == self.EXPECTED_BANKED_STATUS
 
     def test_get_banked_elsfp_status_ignores_codes_with_flag_clear(self, mem_eeprom, api):
-        """A code byte whose lane flag is clear is a don't-care and reads as no fault / no warning."""
+        """A code byte whose lane flag is clear is a don't-care and reads as no fault/warning."""
         self._populate_status(mem_eeprom)
         self._clear_flags_with_vendor_codes(mem_eeprom)
         status_flags = api.get_banked_elsfp_status_flags()
