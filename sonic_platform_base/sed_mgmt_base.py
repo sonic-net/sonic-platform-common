@@ -93,6 +93,34 @@ class SedMgmtBase:
         """
         return _read_sed_config_value('tpm_bank_b')
 
+    def _run_sed_pw_script(self, script, bank_a, bank_b, password, action):
+        """
+        Run a SED password script, passing the password on stdin.
+
+        The password never goes on argv, which is world-readable, and is
+        never written to the log. The script's stderr is discarded rather than
+        logged, since it may carry secrets that a redaction cannot match; the
+        scripts log their own sanitized context to syslog.
+
+        Returns:
+            bool: True if the script succeeded, False otherwise.
+        """
+        if '\n' in password:
+            logger.log_error(f"SED password contains a newline; refusing to {action} it.")
+            return False
+        result = subprocess.run(
+            [script, '-a', bank_a, '-b', bank_b],
+            input=f'SED_PW={password}\n',
+            universal_newlines=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if result.returncode != 0:
+            logger.log_error(f"Failed to {action} SED password: {script} exited with status {result.returncode}")
+            return False
+        return True
+
     def change_sed_password(self, new_password):
         """
         Change the SED password. Validates length and runs the common script.
@@ -114,15 +142,9 @@ class SedMgmtBase:
             if not bank_a or not bank_b:
                 logger.log_error(f"TPM bank address is not valid: bank_a: {bank_a}, bank_b: {bank_b}. Check {SED_CONFIG_PATH}.")
                 return False
-            subprocess.check_call(
-                [self.SED_PW_CHANGE_SCRIPT, '-a', bank_a, '-b', bank_b, '-p', new_password],
-                universal_newlines=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE
-            )
-            return True
+            return self._run_sed_pw_script(self.SED_PW_CHANGE_SCRIPT, bank_a, bank_b, new_password, 'change')
         except Exception as e:
-            logger.log_error(f"Failed to change SED password: {e}")
+            logger.log_error(f"Failed to change SED password: {type(e).__name__}")
             return False
 
     def reset_sed_password(self):
@@ -142,15 +164,9 @@ class SedMgmtBase:
             if not bank_a or not bank_b:
                 logger.log_error(f"TPM bank address is not valid: bank_a: {bank_a}, bank_b: {bank_b}. Check {SED_CONFIG_PATH}.")
                 return False
-            subprocess.check_call(
-                [self.SED_PW_RESET_SCRIPT, '-a', bank_a, '-b', bank_b, '-p', default_pw],
-                universal_newlines=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE
-            )
-            return True
+            return self._run_sed_pw_script(self.SED_PW_RESET_SCRIPT, bank_a, bank_b, default_pw, 'reset')
         except Exception as e:
-            logger.log_error(f"Failed to reset SED password: {e}")
+            logger.log_error(f"Failed to reset SED password: {type(e).__name__}")
             return False
 
     def wipe_ssd(self):
