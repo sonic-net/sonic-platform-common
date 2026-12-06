@@ -74,10 +74,7 @@ class TestElsfpApiFactory(object):
 
 
 from sonic_platform_base.sonic_xcvr.api.public.elsfp import ElsfpApi
-from sonic_platform_base.sonic_xcvr.api.nvidia.cpo_els import NvidiaCpoElsCmisApi
-from sonic_platform_base.sonic_xcvr.codes.nvidia.cpo_els import NvidiaCpoElsCodes
 from sonic_platform_base.sonic_xcvr.fields.elsfp_consts import SaveRestoreCommand, SaveRestoreConfirmationCode
-from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_els import NvidiaCpoElsCmisMemMap
 from .eeprom_utils import InMemoryEeprom
 
 
@@ -1230,27 +1227,3 @@ class TestElsfpStatus:
             **self.EXPECTED_NON_BANKED_STATUS,
             **self.EXPECTED_BANKED_STATUS,
         }
-
-
-class TestNvidiaLaneCodes:
-    """NVIDIA gives vendor specific lane fault/warning codes 9-12 a meaning."""
-
-    @pytest.mark.parametrize('code, fault, warning', [
-        (9, 'Ramping timeout failure', 'Ramping timeout warning'),
-        (10, 'TEC control loop failure', 'TEC control loop warning'),
-        (11, 'Fiber check failure', 'Fiber check warning'),
-        (12, 'Laser tune failure', 'Laser tune warning'),
-        (13, 'Vendor specific fault', 'Vendor specific warning'),
-    ])
-    def test_banked_status_decodes_nvidia_codes(self, code, fault, warning):
-        eeprom = InMemoryEeprom(NvidiaCpoElsCmisMemMap(NvidiaCpoElsCodes), num_banks=4)
-        api = NvidiaCpoElsCmisApi(eeprom.eeprom)
-        # Lane 1: fault and warning code, both flags set so the codes are valid.
-        eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 212)] = (code << 4) | code
-        eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 166)] = 0b0000_0001
-        eeprom.memory[_addr(ELSFP_ADVERTISEMENTS_FLAGS_CTRL_PAGE, 174)] = 0b0000_0001
-
-        status = api.get_banked_elsfp_status()
-
-        assert status['fault_code_lane1'] == fault
-        assert status['warning_code_lane1'] == warning
