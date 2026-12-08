@@ -3,4 +3,4 @@
 natsort==8.4.0
 PyYAML==6.0.4
 # Storage modules import psutil; the legacy builder supplied it separately.
-psutil==7.0.0
+psutil==7.2.2
