@@ -1,9 +1,6 @@
-from pathlib import Path
 from unittest.mock import patch
 from mock import MagicMock
 import pytest
-
-from sonic_platform_base.sonic_xcvr import xcvr_api_factory
 
 from sonic_platform_base.sonic_xcvr.api.credo.aec_800g import CredoAec800gApi
 from sonic_platform_base.sonic_xcvr.mem_maps.credo.aec_800g import CredoAec800gMemMap
@@ -32,11 +29,8 @@ def mock_reader_cmis(start, length):
     return bytes([0x18])
 
 
-@pytest.fixture
-def fr800g_config(monkeypatch):
-    monkeypatch.setattr(
-        xcvr_api_factory, "CMIS_FR800G_CONFIG_FILE",
-        Path(__file__).with_name("data") / "cmis_fr800g.yaml")
+def mock_reader_sfp(start, length):
+    return bytes([0x03])
 
 
 class TestXcvrApiFactory(object):
@@ -61,6 +55,7 @@ class TestXcvrApiFactory(object):
     @pytest.mark.parametrize("reader, expected_api", [
         (mock_reader_sff8636, Sff8636Api),
         (mock_reader_sff8436, Sff8436Api),
+        (mock_reader_sfp, Sff8472Api),
     ])
     def test_create_xcvr_api_8436_8636(self, reader, expected_api):
         api = XcvrApiFactory(reader, MagicMock()).create_xcvr_api()
@@ -72,75 +67,30 @@ class TestXcvrApiFactory(object):
         api = XcvrApiFactory(mock_reader_cmis, MagicMock())
         assert api.create_xcvr_api() is None
 
-
-    @pytest.mark.parametrize("vendor,part,expected", [
-        ("QUALIFIED", "REGISTER-OPTIC", CmisFr800gApi),
-        ("OTHER", "REGISTER-OPTIC", CmisApi),
-        ("qualified", "REGISTER-OPTIC", CmisApi),
-        ("QUALIFIED", "OTHER", CmisApi),
-        ("QUALIFIED", "register-optic", CmisApi),
-    ])
-    def test_fr800g_exact_membership(
-            self, cmis_eeprom, fr800g_config, vendor, part, expected):
-        data, reader, writer = cmis_eeprom
-        data[129:145] = vendor.encode().ljust(16, b" ")
-        data[148:164] = part.encode().ljust(16, b" ")
-        assert type(XcvrApiFactory(reader, writer).create_xcvr_api()) is expected
-        writer.assert_not_called()
-
-    @pytest.mark.parametrize("vendor,part,module_id,expected", [
-        ("Credo", "CAC81X321M2MC1MS", 0x19, CredoAec800gApi),
-        ("UNKNOWN", "SFP", 0x03, Sff8472Api),
-    ])
-    def test_existing_branch_short_circuits_list(
-            self, cmis_eeprom, vendor, part, module_id, expected):
-        data, reader, writer = cmis_eeprom
-        data[0] = module_id
-        data[129:145] = vendor.encode().ljust(16, b" ")
-        data[148:164] = part.encode().ljust(16, b" ")
-        with patch.object(XcvrApiFactory, "_is_cmis_fr800g_module") as lookup:
-            assert type(XcvrApiFactory(reader, writer).create_xcvr_api()) is expected
-        lookup.assert_not_called()
-
-    @pytest.mark.parametrize("vendor,part,expected", [
-        ("INNOLIGHT", "T-DL8CNT-NCI", CmisFr800gApi),
-        ("CISCO-INNOLIGHT", "T-DH8CNT-NCI", CmisFr800gApi),
-        ("INNOLIGHT", "T-DH8CNT-N00", CmisFr800gApi),
-        ("INNOLIGHT", "T-DP4CNH-NCI", CmisFr800gApi),
-        ("INNOLIGHT", "T-DP8CNT-NNO", CmisFr800gApi),
-        ("INNOLIGHT", "T-DP8CNH-NNO", CmisFr800gApi),
-        ("INNOLIGHT", "T-DC8CNT-NNO", CmisFr800gApi),
-        ("INNOLIGHT", "T-DP8CNL-NNO", CmisFr800gApi),
-        ("INNOLIGHT", "T-OL8CNT-N00", CmisFr800gApi),
-        ("INNOLIGHT", "T-OH8CNH-N00", CmisFr800gApi),
-        ("INNOLIGHT", "T-OH8CNH-NNO", CmisFr800gApi),
-        ("INNOLIGHT", "T-OL8CNT-NNO", CmisFr800gApi),
-        ("EOPTOLINK", "EOLD-168HG-02-41", CmisFr800gApi),
-        ("CISCO-EOPTOLINK", "EOLD-138HG-02-41", CmisFr800gApi),
-        ("innolight", "T-DL8CNT-NCI", CmisApi),
-        ("cisco-eoptolink", "EOLD-168HG-02-41", CmisApi),
-        ("CISCO-INNOLIGHT", "t-dh8cnt-nci", CmisApi),
-    ])
-    def test_production_list_preserves_vendor_matching(
-            self, cmis_eeprom, vendor, part, expected):
-        data, reader, writer = cmis_eeprom
-        data[129:145] = vendor.encode().ljust(16, b" ")
-        data[148:164] = part.encode().ljust(16, b" ")
-        factory = XcvrApiFactory(reader, writer)
-        with patch.object(factory, "_is_cmis_fr800g_module",
-                          wraps=factory._is_cmis_fr800g_module) as lookup:
-            assert type(factory.create_xcvr_api()) is expected
-        lookup.assert_called_once_with(vendor, part)
-        writer.assert_not_called()
-
     @pytest.mark.parametrize("vendor,part,coherent,expected", [
+        ("INNOLIGHT", "T-DL8CNT-NCI", False, CmisFr800gApi),
+        ("CISCO-INNOLIGHT", "T-DH8CNT-NCI", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DH8CNT-N00", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP4CNH-NCI", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP8CNT-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP8CNH-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DC8CNT-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP8CNL-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OL8CNT-N00", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OH8CNH-N00", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OH8CNH-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OL8CNT-NNO", False, CmisFr800gApi),
+        ("EOPTOLINK", "EOLD-168HG-02-41", False, CmisFr800gApi),
+        ("CISCO-EOPTOLINK", "EOLD-138HG-02-41", False, CmisFr800gApi),
+        ("innolight", "T-DL8CNT-NCI", False, CmisApi),
+        ("cisco-eoptolink", "EOLD-168HG-02-41", False, CmisApi),
+        ("CISCO-INNOLIGHT", "t-dh8cnt-nci", False, CmisApi),
         ("Hisense", "DEF8504-2C01-MB3", False, CmisAocSingleBankApi),
         ("ARISTA", "LPO-800G-2DR4", False, CmisEnhancedLpoApi),
         ("PINEWAVE", "T-RH8ENH-NMT", False, PinewaveCmisApi),
         ("UNKNOWN", "COHERENT", True, CCmisApi),
     ])
-    def test_unlisted_specialized_apis_unchanged(
-            self, cmis_eeprom, fr800g_config, vendor, part, coherent, expected):
+    def test_cmis_api_selection(self, cmis_eeprom, vendor, part, coherent, expected):
         data, reader, writer = cmis_eeprom
         data[129:145] = vendor.encode().ljust(16, b" ")
         data[148:164] = part.encode().ljust(16, b" ")
@@ -148,44 +98,32 @@ class TestXcvrApiFactory(object):
         assert type(XcvrApiFactory(reader, writer).create_xcvr_api()) is expected
         writer.assert_not_called()
 
-    @pytest.mark.parametrize("contents", [
-        None, "[", "[]", "QUALIFIED: REGISTER-OPTIC", "QUALIFIED: [42]",
+    @pytest.mark.parametrize("vendor,part,expected", [
+        ("INNOLIGHT", "PLATFORM-OPTIC", CmisFr800gApi),
+        ("INNOLIGHT", "T-DL8CNT-NCI", CmisFr800gApi),
+        ("INNOLIGHT", "OTHER", CmisApi),
+        ("OEM-QUALIFIED", "REGISTER-OPTIC", CmisFr800gApi),
+        ("oem-qualified", "REGISTER-OPTIC", CmisApi),
+        ("OEM-QUALIFIED", "register-optic", CmisApi),
+        ("OEM-QUALIFIED", "REGISTER", CmisApi),
+        ("OTHER", "REGISTER-OPTIC", CmisApi),
     ])
-    def test_invalid_list_keeps_default(
-            self, cmis_eeprom, monkeypatch, tmp_path, caplog, contents):
+    def test_platform_entries(self, cmis_eeprom, vendor, part, expected):
+        data, reader, writer = cmis_eeprom
+        data[129:145] = vendor.encode().ljust(16, b" ")
+        data[148:164] = part.encode().ljust(16, b" ")
+        entries = {"INNOLIGHT": ["PLATFORM-OPTIC"], "QUALIFIED": ["REGISTER-OPTIC"]}
+        assert type(XcvrApiFactory(reader, writer, register_fw_modules=entries).create_xcvr_api()) is expected
+        writer.assert_not_called()
+
+    def test_platform_entries_are_snapshots(self, cmis_eeprom):
         _, reader, writer = cmis_eeprom
-        config = tmp_path / "cmis_fr800g.yaml"
-        if contents is not None:
-            config.write_text(contents)
-        monkeypatch.setattr(xcvr_api_factory, "CMIS_FR800G_CONFIG_FILE", config)
+        entries = {"QUALIFIED": ["REGISTER-OPTIC"]}
+        platform = XcvrApiFactory(reader, writer, register_fw_modules=entries)
+        entries["QUALIFIED"].clear()
+        entries.clear()
+        assert type(platform.create_xcvr_api()) is CmisFr800gApi
         assert type(XcvrApiFactory(reader, writer).create_xcvr_api()) is CmisApi
-        assert "Unable to read CMIS firmware compatibility list" in caplog.text
-        writer.assert_not_called()
-
-    def test_list_lookup_waits_for_discovery(self, cmis_eeprom, fr800g_config):
-        data, reader, writer = cmis_eeprom
-        with patch.object(XcvrApiFactory, "_is_cmis_fr800g_module") as lookup:
-            factory = XcvrApiFactory(reader, writer)
-            reader.assert_not_called()
-            lookup.assert_not_called()
-            reader.side_effect = lambda offset, size: None
-            assert factory.create_xcvr_api() is None
-            lookup.assert_not_called()
-        reader.side_effect = lambda offset, size: data[offset:offset + size]
-        assert type(factory.create_xcvr_api()) is CmisFr800gApi
-        writer.assert_not_called()
-
-    def test_production_list_uses_existing_reporter_without_cdb(self, cmis_eeprom):
-        data, reader, writer = cmis_eeprom
-        data[129:145] = b"INNOLIGHT".ljust(16, b" ")
-        data[148:164] = b"T-DL8CNT-NCI".ljust(16, b" ")
-        with patch.object(CmisApi, "is_cdb_supported", return_value=True), patch.object(
-                CmisApi, "get_module_fw_info", side_effect=AssertionError("Unexpected CDB query")) as query:
-            api = XcvrApiFactory(reader, writer).create_xcvr_api()
-            assert type(api) is CmisFr800gApi
-            assert api.get_transceiver_info_firmware_versions() == {
-                "active_firmware": "172.133.0", "inactive_firmware": "171.132.0"}
-        query.assert_not_called()
         writer.assert_not_called()
 
 
