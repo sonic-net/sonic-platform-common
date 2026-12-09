@@ -63,11 +63,16 @@ class XcvrApiFactory(object):
         self.reader = reader
         self.writer = writer
         self.lower_memory_info = ModuleEepromLowerMemoryInfo(self.reader)
-        platform_rules = tuple(
-            (vendor, frozenset(part_numbers))
-            for vendor, part_numbers in (register_fw_modules or {}).items()
-        )
-        self._register_fw_modules = _DEFAULT_REGISTER_FW_MODULES + platform_rules
+        platform_rules = []
+        for vendor, part_numbers in (register_fw_modules or {}).items():
+            if not isinstance(vendor, str):
+                raise TypeError("Firmware vendor must be a string")
+            if not vendor:
+                raise ValueError("Firmware vendor must not be empty")
+            if isinstance(part_numbers, (str, bytes)):
+                raise TypeError("Firmware part numbers must be a collection, not a string")
+            platform_rules.append((vendor, frozenset(part_numbers)))
+        self._register_fw_modules = _DEFAULT_REGISTER_FW_MODULES + tuple(platform_rules)
 
     def _is_cmis_fr800g_module(self, vendor_name, vendor_pn):
         return any(

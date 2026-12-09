@@ -116,6 +116,19 @@ class TestXcvrApiFactory(object):
         assert type(XcvrApiFactory(reader, writer, register_fw_modules=entries).create_xcvr_api()) is expected
         writer.assert_not_called()
 
+    @pytest.mark.parametrize("entries,error,message", [
+        ({"TERAHOP": "H-RH8ENH-NGL"}, TypeError, "must be a collection"),
+        ({b"TERAHOP": ["H-RH8ENH-NGL"]}, TypeError, "vendor must be a string"),
+        ({"": ["H-RH8ENH-NGL"]}, ValueError, "vendor must not be empty"),
+        ({"TERAHOP": b"H-RH8ENH-NGL"}, TypeError, "must be a collection"),
+    ])
+    def test_invalid_platform_entries(self, cmis_eeprom, entries, error, message):
+        _, reader, writer = cmis_eeprom
+        with pytest.raises(error, match=message):
+            XcvrApiFactory(reader, writer, register_fw_modules=entries)
+        reader.assert_not_called()
+        writer.assert_not_called()
+
     def test_platform_entries_are_snapshots(self, cmis_eeprom):
         _, reader, writer = cmis_eeprom
         entries = {"QUALIFIED": ["REGISTER-OPTIC"]}
