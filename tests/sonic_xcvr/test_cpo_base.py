@@ -6,6 +6,7 @@ from sonic_platform_base.sonic_xcvr.api.nvidia.cpo_oe import NvidiaCpoOeCmisApi
 from sonic_platform_base.sonic_xcvr.api.public.cmis import CmisApi
 from sonic_platform_base.sonic_xcvr.cpo.cmis import CpoCmisApi
 from sonic_platform_base.sonic_xcvr.api.public.elsfp import ElsfpApi
+from sonic_platform_base.sonic_xcvr.codes.nvidia.cpo_els import NvidiaCpoElsCodes
 from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_els import NvidiaCpoElsCmisMemMap
 from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_oe import NvidiaCpoOeMemMap
 from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis import CmisMemMap
@@ -290,6 +291,7 @@ class TestNvidiaSpc6(object):
 
         assert isinstance(api, NvidiaCpoElsCmisApi)
         assert isinstance(api.xcvr_eeprom.mem_map, NvidiaCpoElsCmisMemMap)
+        assert api.xcvr_eeprom.mem_map.codes is NvidiaCpoElsCodes
         # Same here: the generic ELSFP surface, under the name the vendor
         # tables will arrive behind.
         assert isinstance(api, ElsfpApi)

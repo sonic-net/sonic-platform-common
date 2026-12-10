@@ -779,7 +779,16 @@ class ElsfpApi(XcvrApi):
             return None
         return status
 
-    def get_banked_elsfp_status(self) -> dict:
+    def get_banked_elsfp_status(self, status_flags: typing.Optional[dict] = None) -> dict:
+        """
+        A lane's fault/warning code is only valid while the lane's fault/warning
+        flag is set. Given 'status_flags' (the dict returned by
+        get_banked_elsfp_status_flags()), a lane whose fault/warning flag is
+        clear reports no fault/warning whatever its code byte holds.
+
+        The flags are clear-on-read, so they are never read here: without
+        'status_flags' the code bytes are reported as they are.
+        """
         lane_enable = self.get_per_lane_enable()
         lane_state = self.get_per_lane_state()
         output_fiber_checked = self.get_per_lane_output_fiber_checked()
@@ -801,11 +810,18 @@ class ElsfpApi(XcvrApi):
         for index, checked in enumerate(output_fiber_checked):
             status["output_fiber_checked_lane%d" % (first_lane + index)] = bool(checked)
 
-        for name, field, codes in (("fault_code", elsfp_consts.FAULT_CODE_FIELD, fault_code),
-                                   ("warning_code", elsfp_consts.WARNING_CODE_FIELD, warning_code)):
+        mem_codes = self.xcvr_eeprom.mem_map.codes
+        for name, field, codes, flag_name, no_code in (
+                ("fault_code", elsfp_consts.FAULT_CODE_FIELD, fault_code,
+                 "fault_flag", mem_codes.LANE_FAULT_CODE[0]),
+                ("warning_code", elsfp_consts.WARNING_CODE_FIELD, warning_code,
+                 "warning_flag", mem_codes.LANE_WARNING_CODE[0])):
             for index in range(len(codes)):
-                status["%s_lane%d" % (name, first_lane + index)] = \
-                    codes["%s%d" % (field, index + 1)]
+                lane = first_lane + index
+                if status_flags is None or status_flags.get("%s_lane%d" % (flag_name, lane)):
+                    status["%s_lane%d" % (name, lane)] = codes["%s%d" % (field, index + 1)]
+                else:
+                    status["%s_lane%d" % (name, lane)] = no_code
         return status
 
     def get_elsfp_status(self) -> dict:
