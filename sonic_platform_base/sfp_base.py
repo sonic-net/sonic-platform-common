@@ -72,12 +72,20 @@ class SfpBase(device_base.DeviceBase, EepromReadWriteMixin):
     SFP_PORT_TYPE_BIT_OSFP                = 0x00001000
     SFP_PORT_TYPE_BIT_SFP_DD              = 0x00002000
 
-    def __init__(self, bank=0):
+    def __init__(self, bank=0, *, register_fw_modules=None):
+        """Initialize the SFP and extend its CMIS firmware compatibility list.
+
+        Platforms may pass a mapping from case-sensitive vendor substrings to
+        collections of exact part numbers qualified for CmisFr800gApi.
+        The supplied entries add to the shared defaults for this SFP.
+        """
         # List of ThermalBase-derived objects representing all thermals
         # available on the SFP
         self._thermal_list = []
         self._bank = bank
-        self._xcvr_api_factory = XcvrApiFactory(self.read_eeprom, self.write_eeprom)
+        self._xcvr_api_factory = XcvrApiFactory(
+            self.read_eeprom, self.write_eeprom,
+            register_fw_modules=register_fw_modules)
         self._xcvr_api = None
 
     @property
