@@ -182,6 +182,19 @@ class CdbFirmwareMixin(object):
                 return image
         raise RuntimeError('The device reports no running firmware image')
 
+    @classmethod
+    def _format_fw_version(cls, fw_result):
+        """Format running/committed image and Image A/B versions from a get_module_fw_info() result."""
+        images = cls._image_status(fw_result)
+        a_ver, a_run, a_com, a_inv = images['A']
+        b_ver, b_run, b_com, b_inv = images['B']
+        running = f'Image A ({a_ver})' if a_run == 1 else (f'Image B ({b_ver})' if b_run == 1 else 'N/A')
+        committed = 'Image A' if a_com == 1 else ('Image B' if b_com == 1 else 'N/A')
+        a_state = 'invalid' if a_inv == 1 else 'valid'
+        b_state = 'invalid' if b_inv == 1 else 'valid'
+        return (f'running {running}, committed {committed}, '
+                f'Image A={a_ver} ({a_state}), Image B={b_ver} ({b_state})')
+
     def _wait_for_image_switch(self, previous):
         """
         Wait until the device runs the image that was inactive before the run.
@@ -196,6 +209,7 @@ class CdbFirmwareMixin(object):
         """
         new = 'B' if previous == 'A' else 'A'
         deadline = time.monotonic() + FW_SWITCH_TIMEOUT
+        last_result = None
         while True:
             try:
                 result = self._get_cdb_fw_api().get_module_fw_info()
@@ -204,15 +218,23 @@ class CdbFirmwareMixin(object):
                 last = str(err)
             else:
                 if result.get('status') and result.get('result'):
-                    _, running, committed, invalid = self._image_status(result['result'])[new]
+                    last_result = result['result']
+                    _, running, committed, invalid = self._image_status(last_result)[new]
                     if running == 1 and invalid == 1:
+                        log.log_error(
+                            f'Firmware image switch failed: {self._format_fw_version(last_result)}')
                         raise RuntimeError(f'The device runs firmware image {new}, but reports it as invalid')
                     if running == 1 and committed == 0:
+                        log.log_notice(
+                            f'Firmware version after image switch: {self._format_fw_version(last_result)}')
                         return
                     last = f'firmware image {new} does not run'
                 else:
                     last = str(result.get('info') or '').strip() or 'Failed to get firmware info'
             if time.monotonic() >= deadline:
+                if last_result is not None:
+                    log.log_error(
+                        f'Firmware image switch failed: {self._format_fw_version(last_result)}')
                 raise RuntimeError(
                     f'The device does not run the new firmware image {new} {FW_RUN_DELAY + FW_SWITCH_TIMEOUT} s '
                     f'after the run ({last}); the firmware is not committed')

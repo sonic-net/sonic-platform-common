@@ -367,27 +367,40 @@ class TestUpgradeImageSwitch(object):
         # FW_RUN_DELAY, then four polls that do not see the new image.
         assert clock[0] == FW_RUN_DELAY + 4 * FW_SWITCH_POLL_INTERVAL
 
-    @pytest.mark.parametrize("after_run, last", [
-        (lambda: fw_info('A', 'A'), 'firmware image B does not run'),
+    @pytest.mark.parametrize("after_run, last, expected_log", [
+        (lambda: fw_info('A', 'A'), 'firmware image B does not run',
+         'Firmware image switch failed: running Image A (1.0.0), committed Image A, '
+         'Image A=1.0.0 (valid), Image B=1.1.0 (valid)'),
         # The device runs the new image, but did not leave the committed one.
-        (lambda: fw_info('B', 'B'), 'firmware image B does not run'),
-        (lambda: {'status': False, 'info': 'Failed to get firmware info', 'result': 0}, 'Failed to get firmware info'),
+        (lambda: fw_info('B', 'B'), 'firmware image B does not run',
+         'Firmware image switch failed: running Image B (1.1.0), committed Image B, '
+         'Image A=1.0.0 (valid), Image B=1.1.0 (valid)'),
+        (lambda: {'status': False, 'info': 'Failed to get firmware info', 'result': 0},
+         'Failed to get firmware info', None),
     ])
-    def test_no_commit_when_the_new_image_does_not_run(self, api, clock, after_run, last):
+    def test_no_commit_when_the_new_image_does_not_run(self, api, clock, after_run, last, expected_log):
         api.get_module_fw_info.side_effect = lambda: after_run() if api.module_fw_run.called else fw_info('A', 'A')
         message = (f'The device does not run the new firmware image B {FW_RUN_DELAY + FW_SWITCH_TIMEOUT} s '
                    f'after the run \\({last}\\); the firmware is not committed')
-        with pytest.raises(RuntimeError, match=message):
+        with patch.object(cdb_firmware, 'log') as log, pytest.raises(RuntimeError, match=message):
             list(FakeDevice(api).upgrade_firmware('/tmp/fw.bin'))
         api.module_fw_commit.assert_not_called()
         assert clock[0] == FW_RUN_DELAY + FW_SWITCH_TIMEOUT
+        if expected_log is not None:
+            log.log_error.assert_called_once_with(expected_log)
+        else:
+            log.log_error.assert_not_called()
 
     def test_no_commit_when_the_new_image_is_invalid(self, api, clock):
         api.get_module_fw_info.side_effect = lambda: (
             fw_info('B', 'A', invalid='B') if api.module_fw_run.called else fw_info('A', 'A'))
-        with pytest.raises(RuntimeError, match='runs firmware image B, but reports it as invalid'):
+        with patch.object(cdb_firmware, 'log') as log, \
+                pytest.raises(RuntimeError, match='runs firmware image B, but reports it as invalid'):
             list(FakeDevice(api).upgrade_firmware('/tmp/fw.bin'))
         api.module_fw_commit.assert_not_called()
+        log.log_error.assert_called_once_with(
+            'Firmware image switch failed: running Image B (1.1.0), committed Image A, '
+            'Image A=1.0.0 (valid), Image B=1.1.0 (invalid)')
 
     @pytest.mark.parametrize("before, message", [
         ({'status': False, 'info': 'Failed to get firmware info\n', 'result': 0},
@@ -424,6 +437,13 @@ class TestRunDelay(object):
             device.run_firmware()
         no_sleep.assert_not_called()
         device.refresh_api.assert_not_called()
+
+    def test_upgrade_logs_firmware_version_after_image_switch(self, api, no_sleep):
+        with patch.object(cdb_firmware, 'log') as log:
+            assert list(FakeDevice(api).upgrade_firmware('/tmp/fw.bin')) == [112, 2048, 2048, 100]
+        log.log_notice.assert_called_once_with(
+            'Firmware version after image switch: running Image B (1.1.0), committed Image A, '
+            'Image A=1.0.0 (valid), Image B=1.1.0 (valid)')
 
 
 FW_INFO_TEXT = (
