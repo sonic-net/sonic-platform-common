@@ -85,7 +85,7 @@ class NvidiaCpoElsCmisApi(NvidiaCpoCdbTargetMixin, ElsfpApi):
         The vModule routes CDB 0x9018 to the laser source by itself; only the
         firmware commands need the CDB target selected.
         """
-        return super(NvidiaCpoCdbTargetMixin, self).cdb_handler
+        return ElsfpApi.cdb_handler.fget(self)
 
     def get_module_state(self) -> str:
         """Return the live CMIS module state from page 0x00 byte 3.

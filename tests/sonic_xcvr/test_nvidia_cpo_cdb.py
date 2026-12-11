@@ -314,9 +314,12 @@ class TestCdbLock(object):
     def test_the_lock_is_released_on_error(self, tmp_path):
         els = api_on_device(NvidiaCpoElsCmisApi, str(tmp_path), 8)
 
+        def fail():
+            raise OSError
+
         with pytest.raises(OSError):
             with els.cdb_lock():
-                raise OSError
+                fail()
 
         assert is_free(str(tmp_path / 'cdb8.lock'))
 
@@ -376,13 +379,24 @@ class TestCdbLock(object):
 
     def test_hold_waits_for_a_single_command_of_another_process(self, tmp_path):
         lock = get_module_cdb_lock(FakeDevice(str(tmp_path), 12))
-        fd = os.open(str(tmp_path / 'cdb12.lock'), os.O_RDWR | os.O_CREAT)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        timer = threading.Timer(0.2, os.close, (fd,))
-        timer.start()
-        with lock.hold(5):
-            assert not is_free(str(tmp_path / 'cdb12.lock'))
-        timer.join()
+        locked = threading.Event()
+        release = threading.Event()
+
+        def hold_from_other_fd():
+            with open(str(tmp_path / 'cdb12.lock'), 'w') as lock_file:
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
+                locked.set()
+                release.wait(0.2)
+
+        thread = threading.Thread(target=hold_from_other_fd)
+        thread.start()
+        try:
+            assert locked.wait(5)
+            with lock.hold(5):
+                assert not is_free(str(tmp_path / 'cdb12.lock'))
+        finally:
+            release.set()
+            thread.join(5)
 
     def test_commands_reenter_a_held_lock(self, tmp_path):
         device = FakeDevice(str(tmp_path), 13)

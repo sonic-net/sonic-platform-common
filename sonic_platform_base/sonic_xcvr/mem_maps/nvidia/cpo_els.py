@@ -44,6 +44,7 @@ from ..public.cmis.pages import (
     CmisThresholdsPage,
 )
 from ..public.cmis import CmisFlatMemMap
+from ..xcvr_mem_map import XcvrMemMap
 from ..public.cmis.elsfp.pages import (
     ElsfpAdvertisementsFlagsCtrlPage,
     ElsfpSetpointsMonitorsPage,
@@ -136,7 +137,7 @@ class NvidiaCpoElsCmisMemMap(CmisFlatMemMap):
         # its B0/B1 mirrors, and registering page 00h as well would merge each
         # mirror with its standard counterpart into a multi-KB RegGroupField.
         self._bank = bank
-        super(CmisFlatMemMap, self).__init__(codes)
+        XcvrMemMap.__init__(self, codes)
         self.pages = []
 
         self.add_pages(
