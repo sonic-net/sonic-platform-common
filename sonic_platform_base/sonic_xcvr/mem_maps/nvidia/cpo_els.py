@@ -20,11 +20,11 @@
 
 Registers the ELSFP pages 0x1A/0x1B, the NVIDIA vendor pages B0 (module status
 mirror), B1 (identity mirror), B2 (advertising mirror) and B3 (thresholds
-mirror), plus five NVIDIA-named groups that target *standard* CMIS slots on
-pages 0x00 / 0x02 (ELS temperature/voltage value and thresholds, and the live
-module state at page 0x00 byte 3). The NVIDIA group names keep the standard
-slots from being merged with the B0/B3 mirrors into a multi-KB RegGroupField
-span.
+mirror), plus six NVIDIA-named groups that target *standard* CMIS slots on
+pages 0x00 / 0x02 (ELS temperature/voltage value and thresholds, the live
+module state at page 0x00 byte 3 and the live module flags at page 0x00 bytes
+9 and 11). The NVIDIA group names keep the standard slots from being merged
+with the B0/B3 mirrors into a multi-KB RegGroupField span.
 
 The default CMIS page 00h pages are deliberately not registered, following
 DavissonTh6ElsfpMemMap: CMIS lower/upper memory is reached through the B0/B1
@@ -64,8 +64,27 @@ NVIDIA_ELS_THRESHOLDS_PAGE = 0xB3
 NVIDIA_ELS_CUSTOM_MON_VALUE_FIELD = "NvidiaElsCustomMonValue"
 NVIDIA_ELS_CUSTOM_MON_THRESHOLDS_FIELD = "NvidiaElsCustomMonThresholds"
 NVIDIA_ELS_MODULE_STATE_FIELD = "NvidiaElsModuleState"
+NVIDIA_ELS_MODULE_FLAGS_FIELD = "NvidiaElsModuleFlags"
+NVIDIA_ELS_MODULE_FLAG_BYTE1 = "NvidiaElsModuleFlagByte1"
+NVIDIA_ELS_MODULE_FLAG_BYTE3 = "NvidiaElsModuleFlagByte3"
 NVIDIA_ELS_VOLTAGE_FIELD = "NvidiaElsVoltage"
 NVIDIA_ELS_VOLTAGE_THRESHOLDS_FIELD = "NvidiaElsVoltageThresholds"
+
+class NvidiaCpoElsModuleFlagsPage(CmisPage):
+    """Live CMIS module flags at page 0x00 bytes 9 and 11.
+
+    The B0 copy of these bytes is a static snapshot. The live bytes are the
+    vModule's and clear on read. Byte 9 is shared with the OE, so it is read
+    through api/nvidia/cpo_module_flags.
+    """
+
+    def __init__(self, codes, bank=0):
+        super(NvidiaCpoElsModuleFlagsPage, self).__init__(codes, page=0, bank=bank)
+        self.fields[NVIDIA_ELS_MODULE_FLAGS_FIELD] = [
+            NumberRegField(NVIDIA_ELS_MODULE_FLAG_BYTE1, self.getaddr(9), size=1),
+            NumberRegField(NVIDIA_ELS_MODULE_FLAG_BYTE3, self.getaddr(11), size=1),
+        ]
+
 
 class NvidiaCpoElsModuleStatePage(CmisPage):
     """Live CMIS module state at page 0x00 byte 3, bits 1-3.
@@ -148,6 +167,7 @@ class NvidiaCpoElsCmisMemMap(CmisFlatMemMap):
             ElsfpAdvertisementsFlagsCtrlPage(codes, bank=bank),  # 0x1A
             ElsfpSetpointsMonitorsPage(codes, bank=bank),        # 0x1B
             NvidiaCpoElsModuleStatePage(codes),
+            NvidiaCpoElsModuleFlagsPage(codes),
             NvidiaCpoElsCustomMonValuePage(codes),
             NvidiaCpoElsCustomMonThresholdsPage(codes),
             NvidiaCpoElsVoltagePage(codes),

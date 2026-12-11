@@ -22,9 +22,10 @@ Inherits ElsfpApi and its aggregates, overriding only where the NVIDIA laser
 source departs from the standard: it reports its temperature in the Custom
 Monitor slot (page 0x00 byte 24, thresholds at page 0x02 bytes 168-175, flags
 in the high nibble of lower-memory byte 11) rather than the module temperature
-slot, it reads the module state from live page 0x00 byte 3 rather than the
-static page B0 snapshot, and it adds the CDB 0x9018 laser monitoring block to
-the DOM readings.
+slot, it reads the module state and the module flags from live page 0x00
+bytes 3, 9 and 11 rather than the static page B0 snapshot, and it adds the CDB
+0x9018 laser monitoring block to the DOM readings.
+Byte 9 is shared with the optical engine, so it is read through cpo_module_flags.
 Its CDB is the optical engine's. The vModule routes the CDB 0x9018 command to
 the laser source by itself, so it is sent without selecting a CDB target.
 """
@@ -33,10 +34,13 @@ import logging
 
 from ..public.elsfp import ElsfpApi
 from .cpo_cdb import CDB_TARGET_ELS, NvidiaCpoCdbTargetMixin
+from .cpo_module_flags import ELS_MODULE_FLAG_BYTE1_BITS, discard_kept_flags, read_shared_flags
 from ...fields import consts
 from ...fields import elsfp_consts
 from ...mem_maps.nvidia.cpo_els import (
     NVIDIA_ELS_CUSTOM_MON_THRESHOLDS_FIELD,
+    NVIDIA_ELS_MODULE_FLAG_BYTE1,
+    NVIDIA_ELS_MODULE_FLAG_BYTE3,
     NVIDIA_ELS_MODULE_STATE_FIELD,
     NVIDIA_ELS_VOLTAGE_THRESHOLDS_FIELD,
 )
@@ -113,6 +117,10 @@ class NvidiaCpoElsCmisApi(NvidiaCpoCdbTargetMixin, ElsfpApi):
         status.pop("module_fault_cause", None)
         return status
 
+    def get_elsfp_info(self):
+        discard_kept_flags(self.xcvr_eeprom, NVIDIA_ELS_MODULE_FLAG_BYTE1, ELS_MODULE_FLAG_BYTE1_BITS)
+        return super().get_elsfp_info()
+
     def get_module_temperature(self):
         """The laser source temperature, from the Custom Monitor slot."""
         temperature = self.xcvr_eeprom.read(consts.CUSTOM_MON)
@@ -121,20 +129,26 @@ class NvidiaCpoElsCmisApi(NvidiaCpoCdbTargetMixin, ElsfpApi):
         return float("{:.3f}".format(temperature))
 
     def get_non_banked_elsfp_dom_flags(self):
-        flags = super().get_non_banked_elsfp_dom_flags()
-        module_flag_byte3 = self.xcvr_eeprom.read(consts.MODULE_FLAG_BYTE3)
-        if flags is None or module_flag_byte3 is None:
+        module_flag_byte3 = self.xcvr_eeprom.read(NVIDIA_ELS_MODULE_FLAG_BYTE3)
+        if module_flag_byte3 is None:
+            return None
+        module_flag_byte1 = read_shared_flags(self.xcvr_eeprom, NVIDIA_ELS_MODULE_FLAG_BYTE1,
+                                              ELS_MODULE_FLAG_BYTE1_BITS)
+        if module_flag_byte1 is None:
             return None
 
-        # The Custom Monitor flags sit in the high nibble of byte 11, ordered
-        # high alarm, low alarm, high warning, low warning like the others.
-        nibble = (module_flag_byte3 >> 4) & 0xF
-        flags.update({
-            "temperature_alarm_high": bool(nibble & 0x1),
-            "temperature_alarm_low": bool((nibble >> 1) & 0x1),
-            "temperature_warn_high": bool((nibble >> 2) & 0x1),
-            "temperature_warn_low": bool((nibble >> 3) & 0x1)
-        })
+        # The temperature flags are the Custom Monitor ones, in the high nibble
+        # of byte 11, and the voltage flags the high nibble of byte 9, each
+        # ordered high alarm, low alarm, high warning, low warning.
+        flags = {}
+        for monitor, nibble in (("temperature", (module_flag_byte3 >> 4) & 0xF),
+                                ("voltage", (module_flag_byte1 >> 4) & 0xF)):
+            flags.update({
+                "%s_alarm_high" % monitor: bool(nibble & 0x1),
+                "%s_alarm_low" % monitor: bool((nibble >> 1) & 0x1),
+                "%s_warn_high" % monitor: bool((nibble >> 2) & 0x1),
+                "%s_warn_low" % monitor: bool((nibble >> 3) & 0x1)
+            })
         return flags
 
     def get_elsfp_threshold_info(self):

@@ -698,19 +698,19 @@ class TestUnsupportedLegacyDomFields:
         }
         api.xcvr_eeprom.read.assert_not_called()
 
-    def test_non_banked_dom_real_value_has_no_laser_temperature(self):
+    def test_voltage_is_unsupported(self):
+        api = _new_oe_api_stub()
+        assert api.get_voltage() == 'N/A'
+        api.xcvr_eeprom.read.assert_not_called()
+
+    def test_non_banked_dom_real_value_has_no_laser_temperature_nor_voltage(self):
         api = _new_oe_api_stub()
         api.get_module_temperature = MagicMock(return_value=45.0)
-        api.get_voltage = MagicMock(return_value=3.3)
-        assert api.get_non_banked_transceiver_dom_real_value() == {
-            "temperature": 45.0,
-            "voltage": 3.3,
-        }
+        assert api.get_non_banked_transceiver_dom_real_value() == {"temperature": 45.0}
 
     def test_non_banked_dom_real_value_none_when_temp_unreadable(self):
         api = _new_oe_api_stub()
         api.get_module_temperature = MagicMock(return_value=None)
-        api.get_voltage = MagicMock(return_value=3.3)
         assert api.get_non_banked_transceiver_dom_real_value() is None
 
     def test_tx_bias_is_unsupported(self):
@@ -736,13 +736,18 @@ class TestUnsupportedLegacyDomFields:
         api.get_tx_power = MagicMock(return_value=[1.0] * api.NUM_CHANNELS)
         assert api.get_banked_transceiver_dom_real_value() is None
 
-    def test_non_banked_dom_flags_drop_laser_temperature(self):
+    def test_non_banked_dom_flags_are_the_case_temperature_ones(self):
+        """Neither the laser temperature nor the supply voltage flags of byte 9."""
         api = _new_oe_api_stub()
-        with patch.object(CpoCmisApi, "get_non_banked_transceiver_dom_flags",
-                          return_value={"tempHAlarm": False, "lasertempHAlarm": False,
-                                        "lasertempLAlarm": False, "lasertempHWarn": False,
-                                        "lasertempLWarn": False}):
-            assert api.get_non_banked_transceiver_dom_flags() == {"tempHAlarm": False}
+        api.xcvr_eeprom.read.return_value = 0x15
+        assert api.get_non_banked_transceiver_dom_flags() == {
+            "tempHAlarm": True, "tempLAlarm": False, "tempHWarn": True, "tempLWarn": False,
+        }
+
+    def test_non_banked_dom_flags_empty_when_byte9_unreadable(self):
+        api = _new_oe_api_stub()
+        api.xcvr_eeprom.read.return_value = None
+        assert api.get_non_banked_transceiver_dom_flags() == {}
 
     def test_banked_dom_flags_drop_tx_bias(self):
         api = _new_oe_api_stub()
@@ -758,7 +763,7 @@ class TestUnsupportedLegacyDomFields:
         assert not any("bias" in key for key in out)
         assert len(out) == 2 * 4 * api.NUM_CHANNELS
 
-    def test_threshold_info_drops_laser_temperature_and_tx_bias(self):
+    def test_threshold_info_drops_laser_temperature_tx_bias_and_voltage(self):
         api = _new_oe_api_stub()
         thresholds = {
             "temphighalarm": 80.0, "rxpowerhighalarm": 3.0,
@@ -766,6 +771,8 @@ class TestUnsupportedLegacyDomFields:
             "lasertemphighwarning": 0.0, "lasertemplowwarning": 0.0,
             "txbiashighalarm": 0.0, "txbiaslowalarm": 0.0,
             "txbiashighwarning": 0.0, "txbiaslowwarning": 0.0,
+            "vcchighalarm": 3.6, "vcclowalarm": 3.0,
+            "vcchighwarning": 3.5, "vcclowwarning": 3.1,
         }
         with patch.object(CmisApi, "get_transceiver_threshold_info", return_value=thresholds):
             assert api.get_transceiver_threshold_info() == {

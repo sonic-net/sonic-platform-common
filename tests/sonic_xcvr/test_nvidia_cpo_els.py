@@ -30,6 +30,8 @@ from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_els import (
     NVIDIA_ELS_CUSTOM_MON_THRESHOLDS_FIELD,
     NVIDIA_ELS_CUSTOM_MON_VALUE_FIELD,
     NVIDIA_ELS_IDENTITY_PAGE,
+    NVIDIA_ELS_MODULE_FLAG_BYTE1,
+    NVIDIA_ELS_MODULE_FLAG_BYTE3,
     NVIDIA_ELS_MODULE_STATE_FIELD,
     NVIDIA_ELS_MODULE_STATUS_PAGE,
     NVIDIA_ELS_THRESHOLDS_PAGE,
@@ -944,15 +946,15 @@ class TestTheTemperatureComesFromTheCustomMonitor:
     def test_each_custom_monitor_flag_is_its_own_bit(self, bit, key):
         api = _patterned_api()
         read = api.xcvr_eeprom.read
-        api.xcvr_eeprom.read = lambda field: {consts.MODULE_FLAG_BYTE1: 0,
-                                              consts.MODULE_FLAG_BYTE3: 1 << bit}.get(field, read(field))
+        api.xcvr_eeprom.read = lambda field: {NVIDIA_ELS_MODULE_FLAG_BYTE1: 0,
+                                              NVIDIA_ELS_MODULE_FLAG_BYTE3: 1 << bit}.get(field, read(field))
 
         flags = api.get_non_banked_elsfp_dom_flags()
         assert [name for name in TEMPERATURE_FLAG_KEYS if flags[name]] == [key]
         assert not any(value for name, value in flags.items() if name.startswith("voltage"))
 
     @pytest.mark.parametrize("field, getter", [
-        (consts.MODULE_FLAG_BYTE3, "get_non_banked_elsfp_dom_flags"),
+        (NVIDIA_ELS_MODULE_FLAG_BYTE3, "get_non_banked_elsfp_dom_flags"),
         (NVIDIA_ELS_CUSTOM_MON_THRESHOLDS_FIELD, "get_elsfp_threshold_info"),
         (NVIDIA_ELS_VOLTAGE_THRESHOLDS_FIELD, "get_elsfp_threshold_info")])
     def test_a_failed_custom_monitor_read_is_none(self, field, getter):

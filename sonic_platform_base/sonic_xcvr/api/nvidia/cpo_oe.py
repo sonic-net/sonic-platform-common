@@ -29,8 +29,10 @@ import logging
 
 from ..cdb_capable_mixin import CdbCapableMixin
 from ...cpo.cmis import CpoCmisApi
+from ...fields import consts
 from ..public.cmis import CMIS_VDM_KEY_TO_DB_PREFIX_KEY_MAP
 from .cpo_cdb import CDB_TARGET_OE, NvidiaCpoCdbTargetMixin
+from .cpo_module_flags import OE_MODULE_FLAG_BYTE1_BITS, discard_kept_flags, read_shared_flags
 from ...cdb.nvidia.cpo_oe_memmap import (
     CDB_READ_OE_TELEMETRY_CMD,
     NUM_LANES,
@@ -94,13 +96,13 @@ OE_TELEMETRY_INFO_REQUEST_MASK = oe_telemetry_request_mask(
     src for src, _ in _OE_TELEMETRY_INFO_FIELDS)
 
 # Legacy DOM fields the OE does not support: it has no laser of its own (laser
-# temperature comes from the ELS TEC via VDM) and reports no tx bias.
+# temperature comes from the ELS TEC via VDM) and reports no tx bias. The
+# supply voltage (lower-memory byte 16, its thresholds and the high nibble of
+# byte 9 flags) is the laser source's, which publishes it as its voltage.
 UNSUPPORTED_THRESHOLD_KEYS = (
     'lasertemphighalarm', 'lasertemplowalarm', 'lasertemphighwarning', 'lasertemplowwarning',
     'txbiashighalarm', 'txbiaslowalarm', 'txbiashighwarning', 'txbiaslowwarning',
-)
-UNSUPPORTED_NON_BANKED_FLAG_KEYS = (
-    'lasertempHAlarm', 'lasertempLAlarm', 'lasertempHWarn', 'lasertempLWarn',
+    'vcchighalarm', 'vcclowalarm', 'vcchighwarning', 'vcclowwarning',
 )
 TX_BIAS_FLAG_KEY_TEMPLATES = (
     'tx%dbiasHAlarm', 'tx%dbiasLAlarm', 'tx%dbiasHWarn', 'tx%dbiasLWarn',
@@ -137,10 +139,14 @@ class NvidiaCpoOeCmisApi(NvidiaCpoCdbTargetMixin, CpoCmisApi, CdbCapableMixin):
     def get_laser_temperature(self):
         return dict.fromkeys(('monitor value', 'high alarm', 'low alarm', 'high warn', 'low warn'), 'N/A')
 
+    def get_voltage(self):
+        return 'N/A'
+
     def get_non_banked_transceiver_dom_real_value(self):
         bulk_status = super().get_non_banked_transceiver_dom_real_value()
         if bulk_status:
             bulk_status.pop('laser_temperature', None)
+            bulk_status.pop('voltage', None)
         return bulk_status
 
     def get_tx_bias_support(self):
@@ -153,11 +159,24 @@ class NvidiaCpoOeCmisApi(NvidiaCpoCdbTargetMixin, CpoCmisApi, CdbCapableMixin):
                 bulk_status.pop('tx%dbias' % lane, None)
         return bulk_status
 
+    def get_lpmode(self):
+        # Same as CmisApi.get_lpmode(), but reads only the module state of byte 3:
+        # TRANS_MODULE_STATUS_FIELD spans the clear-on-read module flags of bytes 8-11.
+        if self.is_flat_memory() or not self.get_lpmode_support():
+            return False
+        return self.xcvr_eeprom.read(consts.MODULE_STATE) == 'ModuleLowPwr'
+
     def get_non_banked_transceiver_dom_flags(self):
-        dom_flag_dict = super().get_non_banked_transceiver_dom_flags()
-        for key in UNSUPPORTED_NON_BANKED_FLAG_KEYS:
-            dom_flag_dict.pop(key, None)
-        return dom_flag_dict
+        flags = read_shared_flags(self.xcvr_eeprom, consts.MODULE_FLAG_BYTE1, OE_MODULE_FLAG_BYTE1_BITS)
+        if flags is None:
+            logger.error('Could not read module level case temp flags')
+            return {}
+        return {
+            'tempHAlarm': bool(flags & 0x1),
+            'tempLAlarm': bool((flags >> 1) & 0x1),
+            'tempHWarn': bool((flags >> 2) & 0x1),
+            'tempLWarn': bool((flags >> 3) & 0x1),
+        }
 
     def get_banked_transceiver_dom_flags(self):
         dom_flag_dict = super().get_banked_transceiver_dom_flags()
@@ -167,6 +186,7 @@ class NvidiaCpoOeCmisApi(NvidiaCpoCdbTargetMixin, CpoCmisApi, CdbCapableMixin):
         return dom_flag_dict
 
     def get_transceiver_info(self):
+        discard_kept_flags(self.xcvr_eeprom, consts.MODULE_FLAG_BYTE1, OE_MODULE_FLAG_BYTE1_BITS)
         xcvr_info = super().get_transceiver_info()
         if xcvr_info is not None:
             xcvr_info.update(self._get_oe_telemetry_fields(OE_TELEMETRY_INFO_REQUEST_MASK,
