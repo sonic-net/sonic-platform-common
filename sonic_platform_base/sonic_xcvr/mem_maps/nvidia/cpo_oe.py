@@ -21,4 +21,8 @@ from ..public.cmis import CmisMemMap
 
 
 class NvidiaCpoOeMemMap(CmisMemMap):
-    pass
+    # CMIS pages the OE vModule does not implement.
+    UNSUPPORTED_PAGES = (
+        0x12,
+        0x13,
+    )

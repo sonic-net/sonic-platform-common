@@ -1183,3 +1183,60 @@ class TestElsfpStatus:
             **self.EXPECTED_NON_BANKED_STATUS,
             **self.EXPECTED_BANKED_STATUS,
         }
+
+
+class TestElsfpPasswordEntry:
+    """An ELSFP gets the CMIS Password Entry Area fallback of get_module_fw_info()."""
+
+    PASSWORD_ENTRY_OFFSET = 122
+
+    def test_get_module_fw_info_falls_back_to_the_password_entry_area(self):
+        from sonic_platform_base.sonic_xcvr.fields import cdb_consts
+        eeprom = InMemoryEeprom(ElsfpMemMap(ElsfpCodes))
+        api = ElsfpApi(eeprom.eeprom)
+        handler = MagicMock()
+        handler.get_firmware_info.side_effect = [False, False, {
+            cdb_consts.CDB1_FIRMWARE_STATUS: {
+                cdb_consts.CDB1_BANKA_OPER_STATUS: True, cdb_consts.CDB1_BANKA_ADMIN_STATUS: True,
+                cdb_consts.CDB1_BANKA_VALID_STATUS: False, cdb_consts.CDB1_BANKB_OPER_STATUS: False,
+                cdb_consts.CDB1_BANKB_ADMIN_STATUS: False, cdb_consts.CDB1_BANKB_VALID_STATUS: False}}]
+        # CDB command 0001h does not unlock the ELSFP.
+        handler.get_cmd_status_code.return_value = {
+            cdb_consts.CDB1_IS_BUSY: False, cdb_consts.CDB1_HAS_FAILED: True, cdb_consts.CDB1_STATUS: 0x06}
+        api._cdb_fw_hdlr = handler
+        api._init_cdb_fw_handler = True
+
+        result = api.get_module_fw_info()
+
+        assert result['status'] is True
+        password = eeprom.memory[self.PASSWORD_ENTRY_OFFSET:self.PASSWORD_ENTRY_OFFSET + 4]
+        assert password == cdb_consts.CDB_DEFAULT_PASSWORD.to_bytes(4, 'big')
+
+
+class TestElsfpCdbFwHandlerDefault:
+    """Callers that rely on the default, such as xcvrd, send no CDB firmware command."""
+
+    def test_handler_is_off_by_default(self):
+        eeprom = InMemoryEeprom(ElsfpMemMap(ElsfpCodes))
+        before = bytes(eeprom.memory)
+        api = ElsfpApi(eeprom.eeprom)
+
+        with patch.object(ElsfpApi, 'is_cdb_supported', return_value=True), \
+                patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.CdbFw') as cdb_fw:
+            assert api.cdb_fw_hdlr is None
+            assert api.get_module_fw_info()['status'] is False
+            assert api.get_module_fw_mgmt_feature()['status'] is False
+        cdb_fw.assert_not_called()
+        assert bytes(eeprom.memory) == before
+
+    def test_enable_builds_the_handler_with_the_cdb_mem_map(self):
+        from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.cdb import CdbMemMap
+        api = ElsfpApi(InMemoryEeprom(ElsfpMemMap(ElsfpCodes)).eeprom)
+
+        api.enable_cdb_fw_handler()
+
+        assert isinstance(api._cdb_mem_map, CdbMemMap)
+        with patch.object(ElsfpApi, 'is_cdb_supported', return_value=True), \
+                patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.CdbFw') as cdb_fw:
+            assert api.cdb_fw_hdlr is cdb_fw.return_value
+        assert cdb_fw.call_args[0][2] is api._cdb_mem_map
