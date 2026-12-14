@@ -1,6 +1,9 @@
 name: Bazel platform-common
 
 on:
+  merge_group:
+    types: [checks_requested]
+    branches: [master]
   pull_request:
   push:
     branches: [master]
@@ -69,3 +72,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 1
+
+  queue-validation:
+    name: Bazel queue validation
+    if: ${{ always() && github.event_name == 'merge_group' }}
+    needs: [native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Bazel job to succeed
+        env:
+          RESULT_NATIVE: ${{ needs.native.result }}
+        run: |
+          for result in "$RESULT_NATIVE"; do
+            test "$result" = success || exit 1
+          done

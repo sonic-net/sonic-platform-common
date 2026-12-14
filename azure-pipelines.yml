@@ -10,6 +10,7 @@ trigger:
     # A push build of a Renovate branch would take the branch name as the
     # sonic-slave image tag, fail, and report under the required check's name.
     exclude:
+      - gh-readonly-queue/master/*
       - renovate/*
 
 variables:
