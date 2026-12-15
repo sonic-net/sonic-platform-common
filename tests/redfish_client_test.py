@@ -36,6 +36,18 @@ def load_redfish_response(fname):
     return bytes(f'{content}', 'utf-8')
 
 
+def login_server_error_response(body=b''):
+    """The mock login answer as a starting BMC can send it: HTTP 500 with the
+    session headers of a successful login still set, and the given body (none
+    by default)."""
+    headers = load_redfish_response('mock_bmc_login_token_response').split(b'\n\n', 1)[0]
+    assert headers.startswith(b'HTTP/1.1 201 Created')
+    assert b'Content-Length: 289' in headers
+    headers = headers.replace(b'HTTP/1.1 201 Created', b'HTTP/1.1 500 Internal Server Error', 1)
+    headers = headers.replace(b'Content-Length: 289', b'Content-Length: %d' % len(body), 1)
+    return headers + b'\n\n' + body + b'\nHTTP Status Code: 500'
+
+
 class TestRedfishClient:
     """Test class for RedfishClient"""
     
@@ -125,6 +137,64 @@ class TestRedfishClient:
 
         assert ret == RedfishClient.ERR_CODE_AUTH_FAILURE
         mock_logger.log_error.assert_called()
+
+    @mock.patch('subprocess.Popen')
+    def test_login_server_error_with_session_headers(self, mock_popen):
+        """A 5xx login answer is a failure even when it carries a token and a location."""
+        output = (login_server_error_response(), b'')
+        mock_popen.return_value.communicate.return_value = output
+        mock_popen.return_value.returncode = 0
+        rf = RedfishClient(TestRedfishClient.CURL_PATH,
+                           TestRedfishClient.BMC_INTERNAL_IP_ADDR,
+                           self.user_callback,
+                           self.password_callback)
+
+        with mock.patch('sonic_platform_base.redfish_client.logger') as mock_logger:
+            ret = rf.login()
+
+        assert ret == RedfishClient.ERR_CODE_UNEXPECTED_RESPONSE
+        assert rf.has_login() is False
+        assert rf.get_login_token() is None
+        assert rf.get_session_id() is None
+        mock_logger.log_error.assert_called_once_with('Login failure: HTTP status code 500')
+
+    @mock.patch('subprocess.Popen')
+    def test_login_server_error_with_redfish_error_body(self, mock_popen):
+        """A 5xx login answer with a Redfish error body still reports the BMC's message."""
+        body = b'{"error": {"code": "Base.1.19.InternalError", "message": "The request failed."}}'
+        output = (login_server_error_response(body), b'')
+        mock_popen.return_value.communicate.return_value = output
+        mock_popen.return_value.returncode = 0
+        rf = RedfishClient(TestRedfishClient.CURL_PATH,
+                           TestRedfishClient.BMC_INTERNAL_IP_ADDR,
+                           self.user_callback,
+                           self.password_callback)
+
+        with mock.patch('sonic_platform_base.redfish_client.logger') as mock_logger:
+            ret = rf.login()
+
+        assert ret == RedfishClient.ERR_CODE_GENERIC_ERROR
+        assert rf.has_login() is False
+        mock_logger.log_error.assert_called_once_with('Login failure: The request failed.')
+
+    @mock.patch('subprocess.Popen')
+    def test_login_server_error_log_errors_false_uses_notice(self, mock_popen):
+        """login(log_errors=False) reports a 5xx login answer at notice, not error."""
+        output = (login_server_error_response(), b'')
+        mock_popen.return_value.communicate.return_value = output
+        mock_popen.return_value.returncode = 0
+        rf = RedfishClient(TestRedfishClient.CURL_PATH,
+                           TestRedfishClient.BMC_INTERNAL_IP_ADDR,
+                           self.user_callback,
+                           self.password_callback)
+
+        with mock.patch('sonic_platform_base.redfish_client.logger') as mock_logger:
+            ret = rf.login(log_errors=False)
+
+        assert ret == RedfishClient.ERR_CODE_UNEXPECTED_RESPONSE
+        assert rf.has_login() is False
+        mock_logger.log_error.assert_not_called()
+        mock_logger.log_notice.assert_any_call('Login failure: HTTP status code 500')
 
     def test_wait_until_redfish_ready_first_try(self):
         """Ready on the first probe: returns OK, logs out the probe session, no sleep."""
@@ -221,6 +291,40 @@ class TestRedfishClient:
         assert ret == RedfishClient.ERR_CODE_OK
         assert mock_login.call_count == 2  # kept polling past the 401
         mock_time.sleep.assert_called_once_with(10)
+
+    @mock.patch('subprocess.Popen')
+    def test_wait_until_redfish_ready_server_error_then_ready(self, mock_popen):
+        """A starting BMC answers the login 500 with session headers, then 201:
+        the 500 is not read as ready, no error is logged, and no logout is sent
+        for it."""
+        side_effects = []
+        for output in [(login_server_error_response(), b''),
+                       (load_redfish_response('mock_bmc_login_token_response'), b''),
+                       (load_redfish_response('mock_bmc_logout_response'), b'')]:
+            mock_process = mock.Mock()
+            mock_process.communicate.return_value = output
+            mock_process.returncode = 0
+            side_effects.append(mock_process)
+        mock_popen.side_effect = side_effects
+
+        rf = RedfishClient(TestRedfishClient.CURL_PATH,
+                           TestRedfishClient.BMC_INTERNAL_IP_ADDR,
+                           self.user_callback,
+                           self.password_callback)
+
+        with mock.patch('sonic_platform_base.redfish_client.logger') as mock_logger, \
+             mock.patch('sonic_platform_base.redfish_client.time') as mock_time:
+            mock_time.time.return_value = 1000.0
+            ret = rf.wait_until_redfish_ready(timeout=300, interval=10)
+
+        assert ret == RedfishClient.ERR_CODE_OK
+        # 3 curl calls: the rejected login, the accepted login and its logout.
+        assert mock_popen.call_count == 3
+        commands = [' '.join(call[0][0]) for call in mock_popen.call_args_list]
+        assert ['DELETE' in command for command in commands] == [False, False, True]
+        mock_time.sleep.assert_called_once_with(10)
+        mock_logger.log_error.assert_not_called()
+        assert rf.has_login() is False
 
     def test_wait_until_redfish_ready_sleep_capped_to_remaining(self):
         """Near the deadline, sleep is min(interval, remaining) so it never overshoots."""

@@ -1037,7 +1037,7 @@ class RedfishClient:
             return RedfishClient.ERR_CODE_PASSWORD_UNAVAILABLE
 
         cmd = self.__build_login_cmd(password)
-        ret, _, response, error = self.exec_curl_cmd(cmd)
+        ret, http_status_code, response, error = self.exec_curl_cmd(cmd)
 
         if (ret != 0):
             log_fn(f'Login failure: code {ret}, {error}')
@@ -1061,6 +1061,12 @@ class RedfishClient:
                 except Exception as e:
                     log_fn(f'Login failure: Exception during parsing body: {str(e)}')
                     self.log_multi_line_str(response)
+
+            # Only a 2xx answer opens a session. A BMC that is still starting can
+            # answer 5xx with the session headers set, which is not a login.
+            if not http_status_code.startswith('2'):
+                log_fn(f'Login failure: HTTP status code {http_status_code}')
+                return RedfishClient.ERR_CODE_UNEXPECTED_RESPONSE
 
             # Extract both token and session ID from headers
             token = headers.get('x-auth-token')
