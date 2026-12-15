@@ -190,10 +190,8 @@ class TestEepromTlvinfo:
         # asserted below.
         eeprom_class = eeprom_tlvinfo.TlvInfoDecoder(EEPROM_SYMLINK_FULL_PATH, 0, '', True)
 
-        # Inject a mock connector before touching .state_db so the property
-        # never builds a real SonicV2Connector / connects to STATE_DB.
-        eeprom_class._state_db = mock.MagicMock()
-        state_db = eeprom_class.state_db
+        state_db = mock.MagicMock()
+        state_db.STATE_DB = 'STATE_DB'
         db_values = {
             ('EEPROM_INFO|State', 'Initialized'): '1',
             # Trailing NUL must be stripped by _redis_hget.rstrip('\0').
@@ -212,7 +210,11 @@ class TestEepromTlvinfo:
 
         state_db.get = mock.MagicMock(side_effect=fake_get)
 
-        assert(0 == eeprom_class.read_eeprom_db())
+        with mock.patch('swsscommon.swsscommon.SonicV2Connector', return_value=state_db) as connector:
+            assert eeprom_class.read_eeprom_db() == 0
+            assert eeprom_class.state_db is state_db
+        connector.assert_called_once_with(use_unix_socket_path=True)
+        state_db.connect.assert_called_once_with('STATE_DB', retry_on=False)
 
         # The Initialized gate and the header/checksum fields must have been
         # read from STATE_DB via the connector.
