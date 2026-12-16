@@ -8,6 +8,7 @@
 import os
 import subprocess
 import sys
+import syslog
 try:
     from sonic_py_common import device_info
 except ImportError:
@@ -99,8 +100,18 @@ class ChassisBase(device_base.DeviceBase):
         self._sed_mgmt = None
 
         # On platforms that provide a cpo.json file, populate self._cpo_list
-        # based on the device topology described in that file
-        cpo_data = device_info.get_cpo_data() if device_info else None
+        # based on the device topology described in that file. A lookup that
+        # fails leaves a chassis without CPO ports rather than no chassis at
+        # all, and is logged because on a CPO platform most port handling then
+        # stops working. Building from a topology that was found is left to
+        # fail loudly, since on a CPO platform that is a real fault.
+        try:
+            cpo_data = device_info.get_cpo_data() if device_info else None
+        except Exception as e:
+            syslog.syslog(syslog.LOG_ERR,
+                          "Failed to read the CPO topology, the chassis has no "
+                          "CPO ports: {!r}".format(e))
+            cpo_data = None
         if cpo_data:
             self.construct_cpo_devices(cpo_data)
 
