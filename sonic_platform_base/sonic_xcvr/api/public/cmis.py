@@ -122,7 +122,8 @@ class CmisApi(CmisCdbFw, XcvrApi):
         Sff8024.SM_MEDIA_INTERFACE[143],
         Sff8024.SM_MEDIA_INTERFACE[144],
         Sff8024.SM_MEDIA_INTERFACE[145],
-        Sff8024.SM_MEDIA_INTERFACE[146]
+        Sff8024.SM_MEDIA_INTERFACE[146],
+        Sff8024.SM_MEDIA_INTERFACE[147]
     ]
 
     # Default caching enabled; control via classmethod
