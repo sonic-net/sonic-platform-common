@@ -153,6 +153,23 @@ class TestSedMgmtBaseWithConcrete:
         logged = ' '.join(str(c) for c in mock_logger.log_error.call_args_list)
         assert 'valid_password_123' not in logged
 
+    @mock.patch('subprocess.run')
+    def test_change_sed_password_nul_rejected(self, mock_run):
+        """Test change_sed_password refuses a password containing a NUL character."""
+        sed = ConcreteSedMgmt()
+        assert sed.change_sed_password('valid_pass' + '\0' + 'word_123') is False
+        mock_run.assert_not_called()
+
+    @mock.patch('subprocess.run')
+    def test_reset_sed_password_exception_not_logged(self, mock_run):
+        """Test an unexpected exception during reset does not log its message."""
+        mock_run.side_effect = ValueError('default_secret')
+        sed = ConcreteSedMgmt()
+        with mock.patch('sonic_platform_base.sed_mgmt_base.logger') as mock_logger:
+            assert sed.reset_sed_password() is False
+        logged = ' '.join(str(c) for c in mock_logger.log_error.call_args_list)
+        assert 'default_secret' not in logged
+
     def test_reset_sed_password_no_default(self):
         """Test reset_sed_password returns False when default password is None."""
         sed = ConcreteSedMgmt()

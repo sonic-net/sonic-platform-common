@@ -105,8 +105,8 @@ class SedMgmtBase:
         Returns:
             bool: True if the script succeeded, False otherwise.
         """
-        if '\n' in password:
-            logger.log_error(f"SED password contains a newline; refusing to {action} it.")
+        if '\n' in password or '\0' in password:
+            logger.log_error(f"SED password contains a newline or NUL character; refusing to {action} it.")
             return False
         result = subprocess.run(
             [script, '-a', bank_a, '-b', bank_b],
