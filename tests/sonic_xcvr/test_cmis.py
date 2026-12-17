@@ -3235,6 +3235,33 @@ class TestCmis(object):
         assert result[1]['host_lane_assignment_options'] == 0x01
         assert result[1]['media_lane_assignment_options'] == 0x02
 
+    # 0x4f is a non-LPO host interface, so it exercises media-based classification.
+    @pytest.mark.parametrize("host_interface", [0x22, 0x4f])
+    def test_get_application_advertisement_400g_fr4_lpo(self, host_interface):
+        eeprom = bytearray(3 * CMIS_EEPROM_PAGE_SIZE)
+        eeprom[85] = 0x02  # Single-mode fiber
+        eeprom[86:90] = bytes([host_interface, 0x93, 0x44, 0x11])
+        eeprom[CmisPage.linear_offset(0x01, 0, 176)] = 0x11
+        writer = MagicMock()
+        api = CmisApi(XcvrEeprom(
+            lambda offset, size: eeprom[offset:offset + size],
+            writer,
+            CmisMemMap(CmisCodes),
+        ))
+
+        assert api.get_application_advertisement() == {
+            1: {
+                'host_electrical_interface_id': Sff8024.HOST_ELECTRICAL_INTERFACE[host_interface],
+                'module_media_interface_id': '400G-FR4-LPO',
+                'media_lane_count': 4,
+                'host_lane_count': 4,
+                'host_lane_assignment_options': 0x11,
+                'media_lane_assignment_options': 0x11,
+            },
+        }
+        assert api.is_lpo()
+        writer.assert_not_called()
+
     def test_get_application_advertisement_apps_with_missing_data(self):
         self.api.xcvr_eeprom.read = MagicMock()
         self.api.xcvr_eeprom.read.side_effect = [
