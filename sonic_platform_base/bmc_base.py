@@ -11,7 +11,9 @@
 
 
 try:
+    import os
     import subprocess
+    import time
     from functools import wraps
     from . import device_base
     from .redfish_client import RedfishClient
@@ -72,6 +74,15 @@ class BMCBase(device_base.DeviceBase):
     CURL_PATH = '/usr/bin/curl'
     BMC_NAME = 'BMC'
     ROOT_ACCOUNT = 'root'
+
+    # Auto-generated dump collection: the accepted entry Ids, the file extension by payload magic,
+    # and the defaults of one run, which a vendor BMC class can override
+    DUMP_ENTRY_ID_RE = RedfishClient.DUMP_ENTRY_ID_RE
+    DUMP_PAYLOAD_MAGIC = ((b'\x28\xb5\x2f\xfd', '.tar.zst'),
+                          (b'\xfd\x37\x7a\x58\x5a\x00', '.tar.xz'),
+                          (b'\x1f\x8b', '.tar.gz'))
+    DUMP_ALLOWANCE_SECONDS = 30
+    DUMP_MAX_TOTAL_BYTES = 32 * 1024 * 1024
 
     def __init__(self, addr):
         """
@@ -490,6 +501,157 @@ class BMCBase(device_base.DeviceBase):
                 err_msg: A string containing error message if operation failed
         """
         return self.rf_client.redfish_api_get_bmc_debug_log_dump(task_id, filename, path, timeout)
+
+    def is_auto_generated_dump_entry(self, entry):
+        """
+        Whether the BMC created this dump entry on its own: its OriginatorType is not 'Client', the
+        value of a dump that a Redfish client requested. A vendor class may override this.
+
+        Args:
+            entry: A dictionary, one member of the dump entry listing
+
+        Returns:
+            A boolean
+        """
+        return entry.get('OriginatorType') != 'Client'
+
+    def collect_auto_generated_dumps(self, dest_dir, budget=None, max_total_bytes=None):
+        """
+        Download the dumps that the BMC created on its own into dest_dir, highest Id first. Nothing is
+        deleted on the BMC. Call it before trigger_bmc_debug_log_dump(), whose dump rotates old dumps away.
+        A BMC that runs SONiC gets no request: the stage is 'not-supported'.
+
+        Args:
+            dest_dir: A string, an existing directory
+            budget: Seconds from the login in which a download can start; DUMP_ALLOWANCE_SECONDS if None
+            max_total_bytes: The most bytes of dump files to keep; DUMP_MAX_TOTAL_BYTES if None
+
+        Returns:
+            A tuple of (ret, result). result holds 'stage', 'members' (the listing as received) and
+            'entries' (one record per member, with 'result' and 'reason').
+        """
+        if budget is None:
+            budget = self.DUMP_ALLOWANCE_SECONDS
+        if max_total_bytes is None:
+            max_total_bytes = self.DUMP_MAX_TOTAL_BYTES
+        result = {'stage': 'ok', 'members': [], 'entries': []}
+        if self._is_sonic_bmc_os():
+            result['stage'] = 'not-supported'
+            logger.log_notice('collect_auto_generated_dumps is not supported when BMC OS is sonic')
+            return (RedfishClient.ERR_CODE_GENERIC_ERROR, result)
+        deadline = time.monotonic() + budget
+        try:
+            ret = self._login()
+            if ret != RedfishClient.ERR_CODE_OK:
+                result['stage'] = 'login-failed'
+                logger.log_warning(f'BMC dump collection: login failure, code {ret}')
+                return (ret, result)
+            ret, members, error_msg = self.rf_client.redfish_api_get_dump_entries()
+            if ret == RedfishClient.ERR_CODE_URI_NOT_FOUND:
+                result['stage'] = 'not-supported'
+                logger.log_notice(f'BMC dump collection is not supported by this BMC: {error_msg}')
+                return (ret, result)
+            if ret != RedfishClient.ERR_CODE_OK:
+                result['stage'] = 'listing-failed'
+                logger.log_warning(f'Failed to list the BMC dump entries: {error_msg}')
+                return (ret, result)
+            result['members'] = members
+            result['entries'] = [self.__dump_record(member) for member in members]
+            room = max_total_bytes
+            for record in BMCBase.__dump_order([r for r in result['entries'] if r['selected']]):
+                remaining = deadline - time.monotonic()
+                if remaining < 1:
+                    record['reason'] = 'budget'
+                elif room < 1 or (record['size'] is not None and record['size'] > room):
+                    record['reason'] = 'cap-bytes'
+                else:
+                    room -= self.__dump_download(record, dest_dir, int(remaining), room)
+                    if record['reason'] == 'auth' or not self.rf_client.has_login():
+                        break    # no session for the entries left; they stay not-attempted
+            return (RedfishClient.ERR_CODE_OK, result)
+        except Exception as e:
+            result['stage'] = 'collection-failed'
+            logger.log_warning(f'BMC dump collection failed: {type(e).__name__}: {e}')
+            return (RedfishClient.ERR_CODE_GENERIC_ERROR, result)
+        finally:
+            try:
+                self._logout()
+            except Exception as e:
+                logger.log_notice(f'BMC logout failed after the dump collection: {type(e).__name__}')
+
+    def __dump_record(self, member):
+        """The record of one listing member. A selected entry stays 'skipped' until its download ends."""
+        fields = member if isinstance(member, dict) else {}
+        entry_id = fields.get('Id')
+        size = fields.get('AdditionalDataSizeBytes')
+        record = {'id': entry_id, 'created': fields.get('Created'),
+                  'originator_type': fields.get('OriginatorType'),
+                  'size': size if isinstance(size, int) and size > 0 else None,
+                  'selected': False, 'result': 'not-selected', 'reason': '', 'path': None}
+        if not (isinstance(entry_id, str) and BMCBase.DUMP_ENTRY_ID_RE.fullmatch(entry_id)):
+            record['result'], record['reason'] = 'skipped', 'invalid-id'
+        elif self.is_auto_generated_dump_entry(fields):
+            record['selected'], record['result'], record['reason'] = True, 'skipped', 'not-attempted'
+        return record
+
+    @staticmethod
+    def __dump_order(records):
+        """Numeric Ids first, the highest (the newest dump) first; then the other Ids as listed"""
+        numeric = sorted([r for r in records if r['id'].isdigit()], key=lambda r: int(r['id']), reverse=True)
+        return numeric + [r for r in records if not r['id'].isdigit()]
+
+    def __dump_download(self, record, dest_dir, timeout, room):
+        """
+        Download one entry into <Id>.part with the time limit and the size limit given, and keep the file
+        under its final name when the request succeeded, the file is not empty and it fits the room.
+        Sets the result, the reason and the path of the record; returns the bytes kept.
+        """
+        part = os.path.join(dest_dir, f"{record['id']}.part")
+        try:
+            ret, size, error_msg = self.rf_client.redfish_api_download_dump_attachment(
+                record['id'], part, timeout=timeout, max_bytes=room)
+            if ret == RedfishClient.ERR_CODE_FILESIZE_EXCEEDED:
+                record['reason'] = 'cap-bytes'
+            elif ret != RedfishClient.ERR_CODE_OK:
+                record['result'] = 'failed'
+                record['reason'] = {RedfishClient.ERR_CODE_URI_NOT_FOUND: 'vanished',
+                                    RedfishClient.ERR_CODE_TIMEOUT: 'timeout',
+                                    RedfishClient.ERR_CODE_SERVER_UNREACHABLE: 'unreachable',
+                                    RedfishClient.ERR_CODE_AUTH_FAILURE: 'auth',
+                                    RedfishClient.ERR_CODE_NOT_LOGIN: 'auth'}.get(ret, 'download-failed')
+                logger.log_warning(f"Failed to download BMC dump entry {record['id']}: {error_msg}")
+            elif size == 0:
+                record['result'], record['reason'] = 'failed', 'empty'
+            else:
+                mismatch = record['size'] is not None and size != record['size']
+                if mismatch:
+                    logger.log_warning(f"BMC dump entry {record['id']}: {size} bytes received, "
+                                       f"{record['size']} advertised")
+                if size > room:
+                    record['reason'] = 'cap-bytes'
+                else:
+                    record['path'] = BMCBase.__dump_publish(record['id'], part, dest_dir)
+                    record['result'], record['reason'] = 'downloaded', 'size-mismatch' if mismatch else ''
+                    return size
+        except OSError as e:
+            record['result'], record['reason'] = 'failed', 'write'
+            logger.log_warning(f"Failed to save BMC dump entry {record['id']}: {e.strerror or e}")
+        finally:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass    # nothing to remove after a kept download
+        return 0
+
+    @staticmethod
+    def __dump_publish(entry_id, part, dest_dir):
+        """Give a downloaded file its final name, with the extension of its payload; returns the new path"""
+        with open(part, 'rb') as f:
+            head = f.read(8)
+        extension = next((ext for magic, ext in BMCBase.DUMP_PAYLOAD_MAGIC if head.startswith(magic)), '.bin')
+        final = os.path.join(dest_dir, f'bmc_auto_generated_dump_{entry_id}{extension}')
+        os.replace(part, final)
+        return final
 
     @with_session_management
     def update_firmware(self, fw_image):

@@ -8,6 +8,7 @@
 
 import subprocess
 import json
+import os
 import time
 import re
 import shlex
@@ -26,6 +27,7 @@ class RedfishClient:
 
     DEFAULT_TIMEOUT = 3
     DEFAULT_LOGIN_TIMEOUT = 4
+    DEFAULT_LOGOUT_TIMEOUT = 4
 
     REDFISH_URI_FW_INVENTORY = '/redfish/v1/UpdateService/FirmwareInventory'
     REDFISH_URI_CHASSIS_INVENTORY = '/redfish/v1/Chassis'
@@ -35,7 +37,12 @@ class RedfishClient:
     REDFISH_URI_ACCOUNTS = '/redfish/v1/AccountService/Accounts'
     REDFISH_URI_ACCOUNT_SERVICE = '/redfish/v1/AccountService'
     REDFISH_URI_SESSION_SERVICE = '/redfish/v1/SessionService/Sessions'
-    REDFISH_BMC_LOG_DUMP = '/redfish/v1/Managers/BMC_0/LogServices/Dump/Actions'
+    REDFISH_BMC_DUMP_SERVICE = '/redfish/v1/Managers/BMC_0/LogServices/Dump'
+    REDFISH_BMC_LOG_DUMP = REDFISH_BMC_DUMP_SERVICE + '/Actions'
+    # The largest dump entry listing that the client reads
+    DUMP_ENTRIES_MAX_BYTES = 4 * 1024 * 1024
+    # The accepted form of a dump entry Id, which becomes a URL segment
+    DUMP_ENTRY_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,64}')
     REDFISH_REQUEST_SYSTEM_RESET = '/redfish/v1/Systems/System_0/Actions/ComputerSystem.Reset'
     REDFISH_REQUEST_BMC_RESET = '/redfish/v1/Managers/BMC_0/Actions/Manager.Reset'
 
@@ -53,6 +60,7 @@ class RedfishClient:
     ERR_CODE_UNSUPPORTED_PARAMETER = -11
     ERR_CODE_GENERIC_ERROR = -12
     ERR_CODE_IDENTICAL_VERSION = -13
+    ERR_CODE_FILESIZE_EXCEEDED = -14
 
     # Readiness-poll defaults for wait_until_redfish_ready() (after a BMC restart).
     READY_POLL_TIMEOUT = 300     # seconds, hard upper bound on the readiness wait
@@ -63,6 +71,7 @@ class RedfishClient:
     CURL_ERR_COULDNT_RESOLVE_HOST = 6
     CURL_ERR_FAILED_CONNECT_TO_HOST = 7
     CURL_ERR_SSL_CONNECT_ERROR = 35
+    CURL_ERR_FILESIZE_EXCEEDED = 63
 
     CURL_TO_REDFISH_ERROR_MAP = \
     {
@@ -70,6 +79,7 @@ class RedfishClient:
         CURL_ERR_FAILED_CONNECT_TO_HOST : ERR_CODE_SERVER_UNREACHABLE,
         CURL_ERR_SSL_CONNECT_ERROR :      ERR_CODE_SERVER_UNREACHABLE,
         CURL_ERR_OPERATION_TIMEDOUT :     ERR_CODE_TIMEOUT,
+        CURL_ERR_FILESIZE_EXCEEDED :      ERR_CODE_FILESIZE_EXCEEDED,
         CURL_ERR_OK :                     ERR_CODE_OK
     }
 
@@ -131,7 +141,7 @@ class RedfishClient:
     def __build_logout_cmd(self, session_id=None):
         if not session_id:
             session_id = self.__session_id
-        cmd = f'{self.__curl_path} -k -H "X-Auth-Token: {self.__token}" ' \
+        cmd = f'{self.__curl_path} -m {RedfishClient.DEFAULT_LOGOUT_TIMEOUT} -k -H "X-Auth-Token: {self.__token}" ' \
               f'-X DELETE https://{self.__svr_ip}{RedfishClient.REDFISH_URI_SESSION_SERVICE}/{session_id}'
         return cmd
 
@@ -236,15 +246,23 @@ class RedfishClient:
     Args:
         uri: A string, the Redfish URI to be accessed
         output_file: A string, path to the output file
-    
+        timeout: An integer, curl's time limit in seconds; DEFAULT_TIMEOUT if None
+        max_filesize: An integer, the largest reply in bytes that curl accepts; no limit if None
+        follow_redirects: A boolean, False for a request that must stay on the BMC
+
     Returns:
         A string, the cURL command to be executed
     '''
-    def __build_get_cmd(self, uri, output_file = None):
-        output_str = '' if not output_file else f'--output {output_file}'
-        cmd = f'{self.__curl_path} -m {RedfishClient.DEFAULT_TIMEOUT} -k ' \
+    def __build_get_cmd(self, uri, output_file = None, timeout = None, max_filesize = None,
+                        follow_redirects = True):
+        if timeout is None:
+            timeout = RedfishClient.DEFAULT_TIMEOUT
+        output_str = '' if not output_file else f'--output {shlex.quote(output_file)}'
+        max_filesize_str = '' if max_filesize is None else f'--max-filesize {max_filesize} '
+        location_str = '--location ' if follow_redirects else ''
+        cmd = f'{self.__curl_path} -m {timeout} {max_filesize_str}-k ' \
               f'-H "X-Auth-Token: {self.__token}" --request GET ' \
-              f'--location https://{self.__svr_ip}{uri} ' \
+              f'{location_str}https://{self.__svr_ip}{uri} ' \
               f'{output_str}'
         return cmd
     
@@ -474,11 +492,12 @@ class RedfishClient:
 
     Args:
         cmd: A string, the cURL command to be executed
-    
+        log_response: A boolean, False to keep the reply body out of the log
+
     Returns:
         A tuple of (ret, http_status_code, output_str, error_str)
     '''
-    def __exec_curl_cmd_internal(self, cmd):
+    def __exec_curl_cmd_internal(self, cmd, log_response=True):
         task_mon = (RedfishClient.REDFISH_URI_TASKS in cmd)
         login_cmd = (RedfishClient.REDFISH_URI_SESSION_SERVICE in cmd and 'POST' in cmd)
         logout_cmd = (RedfishClient.REDFISH_URI_SESSION_SERVICE in cmd and 'DELETE' in cmd)
@@ -522,14 +541,16 @@ class RedfishClient:
             # No HTTP status code found, return immediately. This is unlikely to happen.
             if http_status_code is None:
                 logger.log_error(f'HTTP status code not found')
-                logger.log_notice(f'cURL output:')
-                self.log_multi_line_str(obfuscation_output_str)
+                if log_response:
+                    logger.log_notice(f'cURL output:')
+                    self.log_multi_line_str(obfuscation_output_str)
                 return (RedfishClient.ERR_CODE_CURL_FAILURE, http_status_code, output_str, 'Unexpected curl output')
 
             if not task_mon:
                 logger.log_notice(f'HTTP status code: {http_status_code}')
-                logger.log_notice(f'cURL output:')
-                self.log_multi_line_str(obfuscation_output_str)
+                if log_response:
+                    logger.log_notice(f'cURL output:')
+                    self.log_multi_line_str(obfuscation_output_str)
         else:
             logger.log_notice(f'cURL error:')
             self.log_multi_line_str(error_str)
@@ -862,11 +883,12 @@ class RedfishClient:
     Args:
         cmd: A string, the cURL command to be executed
         max_retries: An integer, maximum retries on timeout
+        log_response: A boolean, False to keep the reply body out of the log
 
     Returns:
         A tuple of (ret, http_status_code, output_str, error_str)
     '''
-    def exec_curl_cmd(self, cmd, max_retries=2):
+    def exec_curl_cmd(self, cmd, max_retries=2, log_response=True):
         is_login_cmd = (RedfishClient.REDFISH_URI_SESSION_SERVICE in cmd and 'POST' in cmd)
 
         # Not login, return
@@ -874,7 +896,7 @@ class RedfishClient:
             logger.log_error('Need to login first before executing cURL command')
             return (RedfishClient.ERR_CODE_NOT_LOGIN, None, 'Not login', 'Not login')
 
-        ret, http_status_code, output_str, error_str = self.__exec_curl_cmd_internal(cmd)
+        ret, http_status_code, output_str, error_str = self.__exec_curl_cmd_internal(cmd, log_response)
 
         # cURL execution timeout, try again
         i = 0
@@ -887,7 +909,7 @@ class RedfishClient:
                 timeout += 2
                 cmd = re.sub(r'-m\s*\d+', f'-m {timeout}', cmd)
             ret, http_status_code, output_str, error_str \
-                = self.__exec_curl_cmd_internal(cmd)
+                = self.__exec_curl_cmd_internal(cmd, log_response)
             i += 1
 
         if not http_status_code == '401':
@@ -907,7 +929,7 @@ class RedfishClient:
         if ret == RedfishClient.ERR_CODE_OK:
             logger.log_notice('Login successfully. Rerun last command\n')
             cmd = self.__update_token_in_command(cmd)
-            ret, http_status_code, output_str, error_str = self.__exec_curl_cmd_internal(cmd)
+            ret, http_status_code, output_str, error_str = self.__exec_curl_cmd_internal(cmd, log_response)
             if ret != RedfishClient.ERR_CODE_OK:
                 logger.log_notice(f'Command rerun returns error {ret}\n')
             elif http_status_code == '401':
@@ -1109,7 +1131,7 @@ class RedfishClient:
 
         logger.log_notice('Logout redfish session')
         cmd = self.__build_logout_cmd(session_id)
-        ret, _, response, _ = self.exec_curl_cmd(cmd)
+        ret, _, response, _ = self.exec_curl_cmd(cmd, max_retries=0)
         # Invalidate token and session ID anyway (if session_id=None)
         if not session_id:
             self.invalidate_session()
@@ -1404,6 +1426,97 @@ class RedfishClient:
         ret, _, response, error_msg = self.exec_curl_cmd(cmd)
 
         return (ret, error_msg)
+
+    '''
+    Map a reply of the dump service to (ret, error_msg) for the two dump calls below:
+    ERR_CODE_URI_NOT_FOUND for a missing resource, ERR_CODE_GENERIC_ERROR for another Redfish error,
+    ERR_CODE_UNEXPECTED_RESPONSE for another non-2xx status, else (ERR_CODE_OK, '')
+    '''
+    @staticmethod
+    def __dump_reply_error(http_status_code, json_response):
+        error = json_response.get('error') if isinstance(json_response, dict) else None
+        error = error if isinstance(error, dict) else {}
+        message = error.get('message') if isinstance(error.get('message'), str) else f'HTTP {http_status_code}'
+        reason = str(error.get('code', '')).rsplit('.', 1)[-1]
+        if http_status_code == '404' or reason in ('ResourceNotFound', 'ResourceMissingAtURI'):
+            return (RedfishClient.ERR_CODE_URI_NOT_FOUND, message)
+        if error:
+            return (RedfishClient.ERR_CODE_GENERIC_ERROR, message)
+        if not str(http_status_code).startswith('2'):
+            return (RedfishClient.ERR_CODE_UNEXPECTED_RESPONSE, message)
+        return (RedfishClient.ERR_CODE_OK, '')
+
+    '''
+    List the BMC dump entries: GET <dump service>/Entries, run like every GET of this client (DEFAULT_TIMEOUT
+    per attempt, resent after a timeout, one re-login on a 401). The request has a size limit, follows no
+    redirect, and its reply body is not logged.
+
+    Returns:
+        A tuple of (ret, members, error_msg): members is the 'Members' list as received, or None.
+        ret is ERR_CODE_URI_NOT_FOUND when the BMC does not serve the collection and
+        ERR_CODE_FILESIZE_EXCEEDED for a reply above DUMP_ENTRIES_MAX_BYTES.
+    '''
+    def redfish_api_get_dump_entries(self):
+        uri = f'{RedfishClient.REDFISH_BMC_DUMP_SERVICE}/Entries'
+        cmd = self.__build_get_cmd(uri, max_filesize=RedfishClient.DUMP_ENTRIES_MAX_BYTES,
+                                   follow_redirects=False)
+        ret, http_status_code, response, error_msg = self.exec_curl_cmd(cmd, log_response=False)
+        if ret != RedfishClient.ERR_CODE_OK:
+            return (ret, None, error_msg)
+        json_response = None
+        try:
+            json_response = json.loads(response) if response else None
+        except json.JSONDecodeError:
+            if str(http_status_code).startswith('2'):
+                return (RedfishClient.ERR_CODE_INVALID_JSON_FORMAT, None,
+                        'Error: Invalid Redfish response JSON format')
+        ret, error_msg = RedfishClient.__dump_reply_error(http_status_code, json_response)
+        if ret != RedfishClient.ERR_CODE_OK:
+            return (ret, None, error_msg)
+        members = json_response.get('Members') if isinstance(json_response, dict) else None
+        if not isinstance(members, list):
+            return (RedfishClient.ERR_CODE_UNEXPECTED_RESPONSE, None, "Error: Missing 'Members' field")
+        if json_response.get('Members@odata.nextLink'):
+            logger.log_notice('The BMC dump entry collection is paged; only its first page is read')
+        return (RedfishClient.ERR_CODE_OK, members, '')
+
+    @staticmethod
+    def __is_positive_int(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+    '''
+    Download the attachment of one dump entry, GET <dump service>/Entries/<entry_id>/attachment, into
+    dest_path in one curl run. The request is not resent after a timeout and follows no redirect. curl asks
+    for no content encoding, so the body arrives as the BMC stores it. A failed run may leave the reply in
+    dest_path, and the caller must remove it.
+
+    Args:
+        entry_id: A string, the dump entry Id
+        dest_path: A non-empty string, the file to write
+        timeout: An integer of at least 1, curl's time limit for this transfer in seconds
+        max_bytes: An integer of at least 1 (curl reads 0 as no limit), the largest attachment that curl
+                   accepts
+
+    Returns:
+        A tuple of (ret, size, error_msg): size is the number of bytes in dest_path after the run.
+        ret is ERR_CODE_UNSUPPORTED_PARAMETER for an invalid argument, ERR_CODE_URI_NOT_FOUND when the
+        entry is gone and ERR_CODE_FILESIZE_EXCEEDED for an attachment above max_bytes.
+    '''
+    def redfish_api_download_dump_attachment(self, entry_id, dest_path, timeout, max_bytes):
+        if not (isinstance(entry_id, str) and RedfishClient.DUMP_ENTRY_ID_RE.fullmatch(entry_id)):
+            return (RedfishClient.ERR_CODE_UNSUPPORTED_PARAMETER, 0, 'Invalid dump entry id')
+        if not (isinstance(dest_path, str) and dest_path
+                and RedfishClient.__is_positive_int(timeout)
+                and RedfishClient.__is_positive_int(max_bytes)):
+            return (RedfishClient.ERR_CODE_UNSUPPORTED_PARAMETER, 0, 'Invalid download parameter')
+        uri = f'{RedfishClient.REDFISH_BMC_DUMP_SERVICE}/Entries/{entry_id}/attachment'
+        cmd = self.__build_get_cmd(uri, output_file=dest_path, timeout=timeout, max_filesize=max_bytes,
+                                   follow_redirects=False)
+        ret, http_status_code, _, error_msg = self.exec_curl_cmd(cmd, max_retries=0)
+        size = os.path.getsize(dest_path) if os.path.exists(dest_path) else 0
+        if ret == RedfishClient.ERR_CODE_OK:
+            ret, error_msg = RedfishClient.__dump_reply_error(http_status_code, None)
+        return (ret, size, error_msg)
 
     '''
     Reads all the eeproms of the bmc
