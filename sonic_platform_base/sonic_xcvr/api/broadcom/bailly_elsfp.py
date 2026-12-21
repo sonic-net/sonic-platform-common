@@ -393,7 +393,7 @@ class BaillyElsfpApi(XcvrApi):
             return None
         return {"interrupt": interrupt == codes[0]}
 
-    def get_banked_elsfp_status(self) -> dict:
+    def get_banked_elsfp_status(self, status_flags=None) -> dict:
         # Legacy RLM readers expose module status only. Do not infer public
         # ELS lane state or enable status from the active/disable register bits.
         return {}
