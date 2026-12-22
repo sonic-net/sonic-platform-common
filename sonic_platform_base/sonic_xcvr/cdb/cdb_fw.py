@@ -38,7 +38,7 @@ class CdbFwHandler(CdbCmdHandler):
         if self.mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL) is None:
             return None
         max_pages_epl = self.read(cdb_consts.CDB_MAX_PAGES_EPL)
-        if not isinstance(max_pages_epl, int) or isinstance(max_pages_epl, bool):
+        if max_pages_epl is None:
             return None
         epl_pages = cdb_consts.CDB_MAX_PAGES_EPL_MAP.get(max_pages_epl)
         if epl_pages is None:
@@ -76,6 +76,9 @@ class CdbFwHandler(CdbCmdHandler):
             epl_max_payload = self._get_epl_max_payload_size()
             if epl_max_payload == 0:
                 if write_mechanism == "LPL and EPL":
+                    log.log_warning(
+                        "Module advertises LPL and EPL write mechanism but 0 EPL pages; falling back to LPL"
+                    )
                     self.is_lpl_only = True
                     self.rw_length_ext = min(cdb_consts.LPL_MAX_PAYLOAD_SIZE, self.rw_length_ext)
                 else:
