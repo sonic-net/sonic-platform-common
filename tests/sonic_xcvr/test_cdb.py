@@ -35,6 +35,8 @@ class TestCdbMemMap:
         # rather than as snake_case Python attributes, so look them up via get_field().
         assert self.mem_map.get_field(cdb_consts.CDB1_QUERY_STATUS) is not None
         assert self.mem_map.get_field(cdb_consts.CDB1_CMD_STATUS_FIELD) is not None
+        assert self.mem_map.get_field(cdb_consts.CDB_ADVER_FIELD) is not None
+        assert self.mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL) is not None
         assert self.mem_map.get_field(cdb_consts.CDB1_FIRMWARE_INFO) is not None
         assert self.mem_map.get_field(cdb_consts.CDB_FIRMWARE_MGMT_FEATURES) is not None
         assert hasattr(self.mem_map, 'cdb1_query_status_cmd')
@@ -59,6 +61,27 @@ class TestCdbMemMap:
         # Test custom page size
         assert CmisPage.linear_offset(1, 0, 138, page_size=256) == 394
         assert CmisPage.linear_offset(2, 0, 148, page_size=256) == 660
+
+    def test_cdb_max_pages_epl_field(self):
+        """Test CdbMaxPagesEPL field offset and bitmask decode on Page 01h:163[3:0]"""
+        field = self.mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL)
+        assert field is not None
+        assert field.get_offset() == CmisPage.linear_offset(1, 0, 163)
+        assert field.decode(b"\x67") == 7
+        assert field.decode(b"\x64") == 4
+        assert field.decode(b"\x60") == 0
+
+    def test_cdb_write_and_read_method_codes(self):
+        """Test CMIS Table 9-9 WriteMechanism and ReadMechanism code mappings"""
+        from sonic_platform_base.sonic_xcvr.codes.public.cdb import CdbCodes
+        expected = {
+            0x00: "None",
+            0x01: "LPL",
+            0x10: "EPL",
+            0x11: "LPL and EPL",
+        }
+        assert CdbCodes.CDB_WRITE_METHOD == expected
+        assert CdbCodes.CDB_READ_METHOD == expected
     
     def test_get_all_cdb_cmds(self):
         """Test _get_all_cdb_cmds method"""
@@ -623,8 +646,53 @@ class TestCdbCmdHandler:
         """A failed EPL page write names the page that failed"""
         self.handler.write_raw = MagicMock(side_effect=[True, False])
 
-        with pytest.raises(AssertionError, match='Failed to write EPL page {:#04x} of the module'.format(failed_page)):
+        with pytest.raises(IOError, match='Failed to write EPL page {:#04x} of the module'.format(failed_page)):
             self.handler.write_epl_pages(b'\x00' * size)
+
+    def test_write_epl_page_splits_at_max_write_length(self):
+        """Test write_epl_page splits a 128B page into <= max_write_length chunks"""
+        page = cdb_consts.EPL_PAGE
+        data = bytes(range(cdb_consts.PAGE_SIZE))
+        base_offset = (page * cdb_consts.PAGE_SIZE) + 128
+
+        self.handler.write_raw = MagicMock(return_value=True)
+
+        assert self.handler.write_epl_page(page, data, max_write_length=120) is True
+        assert self.handler.write_raw.call_count == 2
+        self.handler.write_raw.assert_any_call(base_offset, 120, data[:120])
+        self.handler.write_raw.assert_any_call(base_offset + 120, 8, data[120:])
+
+    def test_write_epl_page_split_failure_stops_early(self):
+        """Test write_epl_page returns False immediately when a chunk write fails"""
+        page = cdb_consts.EPL_PAGE
+        data = b'G' * cdb_consts.PAGE_SIZE
+
+        self.handler.write_raw = MagicMock(return_value=False)
+
+        assert self.handler.write_epl_page(page, data, max_write_length=120) is False
+        assert self.handler.write_raw.call_count == 1
+
+    def test_write_epl_page_invalid_max_write_length(self):
+        """Test write_epl_page rejects non-positive max_write_length"""
+        with pytest.raises(ValueError, match="max_write_length must be positive"):
+            self.handler.write_epl_page(cdb_consts.EPL_PAGE, b'A' * 16, max_write_length=0)
+
+    def test_write_epl_pages_full_page_write_failure_raises_ioerror(self):
+        """Test write_epl_pages raises IOError when a full page write fails"""
+        self.handler.write_epl_page = MagicMock(return_value=False)
+        with pytest.raises(IOError, match="Failed to write EPL page 0xa0 of the module"):
+            self.handler.write_epl_pages(b'A' * cdb_consts.PAGE_SIZE)
+
+    def test_write_epl_pages_partial_page_write_failure_raises_ioerror(self):
+        """Test write_epl_pages raises IOError when a trailing partial page write fails"""
+        self.handler.write_epl_page = MagicMock(side_effect=[True, False])
+        with pytest.raises(IOError, match="Failed to write EPL page 0xa1 of the module"):
+            self.handler.write_epl_pages(b'A' * (cdb_consts.PAGE_SIZE + 16))
+
+    def test_write_epl_pages_exceeds_max_raises_valueerror(self):
+        """Test write_epl_pages raises ValueError when payload exceeds 16 EPL pages"""
+        with pytest.raises(ValueError, match="Data exceeds maximum number of EPL pages"):
+            self.handler.write_epl_pages(b'A' * (cdb_consts.EPL_MAX_PAGES * cdb_consts.PAGE_SIZE + 1))
     
     # Tests for wait_for_cdb_status method
     @staticmethod
@@ -973,6 +1041,52 @@ class TestCdbCmdHandler:
             {"blkaddr": 0x1000, "blkdata": b'\x01\x02'},
             timeout=None
         )
+
+    def test_write_cmd_splits_body_to_max_write_length(self):
+        """Test write_cmd splits command body to max_write_length before writing 2-byte trigger"""
+        mem_map = CdbMemMap(MockCodes())
+        cmd = mem_map.get_cdb_cmd(cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD)
+        base_addr = cmd.getaddr()
+        payload = {"blkaddr": 0x40, "blkdata": bytes(range(64))}
+        expected = cmd.encode(payload)
+
+        written = bytearray(len(expected))
+        write_sizes = []
+
+        def strict_writer(offset, size, data):
+            assert size <= 64
+            assert len(data) == size
+            write_sizes.append((offset - base_addr, size))
+            rel = offset - base_addr
+            written[rel : rel + size] = data
+            return True
+
+        handler = CdbCmdHandler(MagicMock(), strict_writer, mem_map)
+        handler.max_write_length = 64
+
+        assert handler.write_cmd(cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD, payload) is True
+        assert write_sizes == [(2, 64), (66, 10), (0, 2)]
+        assert bytes(written) == expected
+
+    def test_write_cmd_body_failure_does_not_trigger_cmd(self):
+        """Test write_cmd returns False without writing 2-byte trigger when body write fails"""
+        mem_map = CdbMemMap(MockCodes())
+        cmd = mem_map.get_cdb_cmd(cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD)
+        base_addr = cmd.getaddr()
+        payload = {"blkaddr": 0x0, "blkdata": b'\xAB' * 64}
+
+        calls = []
+
+        def failing_writer(offset, size, data):
+            calls.append((offset - base_addr, size))
+            return False if len(calls) == 2 else True
+
+        handler = CdbCmdHandler(MagicMock(), failing_writer, mem_map)
+        handler.max_write_length = 64
+
+        assert handler.write_cmd(cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD, payload) is False
+        assert calls == [(2, 64), (66, 10)]
+        assert all(rel != 0 for rel, _ in calls)
 
 
 class TestCdbEnterPassword:

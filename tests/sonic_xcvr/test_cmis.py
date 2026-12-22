@@ -2279,6 +2279,44 @@ class TestCmis(object):
         result = self.api.cdb_epl_block_write(0x1000, b'\xAA' * 128)
         assert result == 0x42
 
+    def test_cdb_epl_block_write_pages_ioerror(self):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.write_epl_pages.side_effect = IOError("Failed to write EPL page 0xA0")
+        result = self.api.cdb_epl_block_write(0x1000, b'\xAA' * 128)
+        assert result == 0
+        mock_fw_hdlr.write_epl_block.assert_not_called()
+
+    def test_cdb_epl_block_write_rejects_oversized_for_one_page_module(self):
+        from sonic_platform_base.sonic_xcvr.cdb.cdb_fw import CdbFwHandler
+        from sonic_platform_base.sonic_xcvr.codes.public.cdb import CdbCodes
+        from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.cdb import CdbMemMap
+
+        mem_map = CdbMemMap(CdbCodes())
+        page01_163_offset = mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL).get_offset()
+        writer = MagicMock(return_value=True)
+
+        def fake_reader(offset, size):
+            if offset == page01_163_offset and size == 1:
+                return b"\x01"
+            return None
+
+        with patch.object(CdbFwHandler, 'send_cmd', return_value=True), \
+             patch.object(CdbFwHandler, 'read_reply', return_value={
+                 cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+                 cdb_consts.CDB_WRITE_MECHANISM: "EPL",
+                 cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+             }):
+            fw_hdlr = CdbFwHandler(fake_reader, writer, mem_map)
+
+        fw_hdlr.write_epl_block = MagicMock(return_value=True)
+        self.api._cdb_fw_hdlr = fw_hdlr
+        self.api._init_cdb_fw_handler = True
+
+        result = self.api.cdb_epl_block_write(0x0, b'\xAA' * 129)
+        assert result == 0
+        writer.assert_not_called()
+        fw_hdlr.write_epl_block.assert_not_called()
+
     @pytest.mark.parametrize("mock_response, expected", [
         (
             {cdb_consts.CDB1_FIRMWARE_STATUS: {cdb_consts.CDB1_BANKA_OPER_STATUS: True, cdb_consts.CDB1_BANKA_ADMIN_STATUS: True, cdb_consts.CDB1_BANKA_VALID_STATUS: False,
@@ -2643,6 +2681,73 @@ class TestCmis(object):
         assert 'Success' in result[1]
 
     @patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep')
+    def test_module_fw_write_blocks_lpl_fallback_honors_limit(self, mock_sleep, tmp_path):
+        import struct
+        from sonic_platform_base.sonic_xcvr.cdb.cdb_fw import CdbFwHandler
+        from sonic_platform_base.sonic_xcvr.codes.public.cdb import CdbCodes
+        from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.cdb import CdbMemMap
+
+        mem_map = CdbMemMap(CdbCodes())
+        page01_163_offset = mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL).get_offset()
+        cmd_base = mem_map.get_cdb_cmd(cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD).getaddr()
+
+        page9f = bytearray(128)
+        transferred_blocks = []
+
+        def strict_writer(offset, size, data):
+            assert size <= 64, "write size {} exceeds 64-byte module limit".format(size)
+            assert len(data) == size
+            rel = offset - cmd_base
+            assert 0 <= rel and rel + size <= 128
+            page9f[rel : rel + size] = data
+            if rel == 0 and size == 2:
+                cmd_id, _epl, lpl = struct.unpack(">HHB", page9f[:5])
+                if cmd_id == cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD:
+                    blkaddr = struct.unpack(">I", page9f[8:12])[0]
+                    blkdata = bytes(page9f[12 : 8 + lpl])
+                    transferred_blocks.append((blkaddr, blkdata))
+            return True
+
+        def fake_reader(offset, size):
+            if offset == page01_163_offset and size == 1:
+                return b"\x00"
+            return None
+
+        with patch.object(CdbFwHandler, 'send_cmd', return_value=True), \
+             patch.object(CdbFwHandler, 'read_reply', return_value={
+                 cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+                 cdb_consts.CDB_WRITE_MECHANISM: "LPL and EPL",
+                 cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 56,
+             }):
+            fw_hdlr = CdbFwHandler(fake_reader, strict_writer, mem_map)
+
+        fw_hdlr.wait_for_cdb_status = MagicMock(return_value=[True, {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1,
+        }])
+        self.api._cdb_fw_hdlr = fw_hdlr
+        self.api._init_cdb_fw_handler = True
+        self.api.xcvr_eeprom.read = MagicMock(side_effect=[True, 7])
+
+        feat_res = self.api.get_module_fw_mgmt_feature()
+        assert feat_res['status'] is True
+        assert feat_res['feature'] == (0, 64, True, True, 64)
+        start_lpl_size, max_block_size, lpl_only_flag, autopaging_flag, writelength = feat_res['feature']
+
+        image = bytes((i * 7 + 3) % 256 for i in range(200))
+        img_file = tmp_path / "fw.bin"
+        img_file.write_bytes(image)
+
+        ok, msg = self.api.module_fw_download(
+            start_lpl_size, max_block_size, lpl_only_flag, autopaging_flag, writelength, str(img_file)
+        )
+        assert ok is True, msg
+        assert [addr for addr, _ in transferred_blocks] == [0, 64, 128, 192]
+        assert [len(blk) for _, blk in transferred_blocks] == [64, 64, 64, 8]
+        assert b"".join(blk for _, blk in transferred_blocks) == image
+
+    @patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep')
     def test_module_fw_download_epl_success(self, mock_sleep):
         mock_fw_hdlr = self._setup_cdb_fw_hdlr()
         mock_fw_hdlr.start_fw_download.return_value = True
@@ -2657,6 +2762,22 @@ class TestCmis(object):
         assert result[0] is True
         assert 'Success' in result[1]
         mock_fw_hdlr.write_epl_pages.assert_called()
+
+    @patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep')
+    def test_module_fw_download_epl_pages_ioerror(self, mock_sleep):
+        mock_fw_hdlr = self._setup_cdb_fw_hdlr()
+        mock_fw_hdlr.start_fw_download.return_value = True
+        mock_fw_hdlr.write_epl_pages.side_effect = IOError("Failed to write EPL page 0xA0")
+        from unittest.mock import mock_open
+        m = mock_open(read_data=b'\x00' * 256)
+        m.return_value.seek = MagicMock()
+        m.return_value.tell = MagicMock(return_value=256)
+        with patch('builtins.open', m):
+            result = self.api.module_fw_download(112, 2048, False, True, 2048, '/tmp/fw.bin')
+        assert result[0] is False
+        assert 'CDB download failed' in result[1]
+        mock_fw_hdlr.abort_fw_download.assert_called_once()
+        mock_fw_hdlr.write_epl_block.assert_not_called()
 
     @patch('sonic_platform_base.sonic_xcvr.api.public.cdb_fw.time.sleep')
     def test_module_fw_download_block_write_fail(self, mock_sleep):
