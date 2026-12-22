@@ -34,16 +34,25 @@ class CdbCmdHandler(XcvrEeprom):
         """
         cdb_cmd = self.mem_map.get_cdb_cmd(cdb_cmd_id)
         if payload is not None:
-            bytes = cdb_cmd.encode(payload)
+            cmd_bytes = cdb_cmd.encode(payload)
         else:
-            bytes = cdb_cmd.encode()
+            cmd_bytes = cdb_cmd.encode()
         # TODO Check the module capability CdbCommandTriggerMethod to write in single I2C transaction
         # Write the bytes starting from the 3rd byte(0x9F:130)
-        self.writer(cdb_cmd.getaddr() + 2, len(bytes) - 2, bytes[2:])
+        base_addr = cdb_cmd.getaddr()
+        body = cmd_bytes[2:]
+        max_write_length = getattr(self, "max_write_length", 0)
+        if max_write_length > 0 and len(body) > max_write_length:
+            for offset in range(0, len(body), max_write_length):
+                chunk = body[offset : offset + max_write_length]
+                if self.writer(base_addr + 2 + offset, len(chunk), chunk) is not True:
+                    return False
+        elif self.writer(base_addr + 2, len(body), body) is not True:
+            return False
         # Finally write the first two CMD bytes to trigger CDB processing
-        return self.writer(cdb_cmd.getaddr(), 2, bytes[:2])
+        return self.writer(base_addr, 2, cmd_bytes[:2])
     
-    def write_epl_page(self, page, data):
+    def write_epl_page(self, page, data, max_write_length=None):
         """
         Write a page of data to the EPL page
         """
@@ -52,7 +61,16 @@ class CdbCmdHandler(XcvrEeprom):
                                     "Data length exceeds page size"
         assert page >= cdb_consts.EPL_PAGE, \
                     "Page number must be greater than or equal to 0xA0"
-        return self.write_raw((page * cdb_consts.PAGE_SIZE) + 128, len(data), data)
+        base_offset = (page * cdb_consts.PAGE_SIZE) + 128
+        if max_write_length is not None and max_write_length <= 0:
+            raise ValueError("max_write_length must be positive")
+        if max_write_length is None or max_write_length >= len(data):
+            return self.write_raw(base_offset, len(data), data)
+        for offset in range(0, len(data), max_write_length):
+            chunk = data[offset : offset + max_write_length]
+            if self.write_raw(base_offset + offset, len(chunk), chunk) is not True:
+                return False
+        return True
 
 
     def wait_for_cdb_status(self, timeout=None):
@@ -158,23 +176,30 @@ class CdbCmdHandler(XcvrEeprom):
         # Send the CDB write firmware LPL command
         return self.send_cmd(cdb_consts.CDB_WRITE_FIRMWARE_LPL_CMD, payload, timeout=timeout)
 
-    def write_epl_pages(self, blkdata):
+    def write_epl_pages(self, blkdata, max_write_length=None):
         """
         Write EPL pages starting from page 0xA0
         """
+        if len(blkdata) > cdb_consts.EPL_MAX_PAGES * cdb_consts.PAGE_SIZE:
+            raise ValueError("Data exceeds maximum number of EPL pages")
         pages = len(blkdata) // cdb_consts.PAGE_SIZE
-        assert pages <= cdb_consts.EPL_MAX_PAGES, "Data exceeds maximum number of EPL pages"
 
         for page in range(pages):
             page_data = blkdata[page * cdb_consts.PAGE_SIZE : (page + 1) * cdb_consts.PAGE_SIZE]
-            assert True == self.write_epl_page(page + cdb_consts.EPL_PAGE, page_data), \
-                'Failed to write EPL page {:#04x} of the module'.format(page + cdb_consts.EPL_PAGE)
+            ok = self.write_epl_page(
+                page + cdb_consts.EPL_PAGE, page_data, max_write_length=max_write_length
+            )
+            if ok is not True:
+                raise IOError('Failed to write EPL page {:#04x} of the module'.format(page + cdb_consts.EPL_PAGE))
 
         # Handle any remaining data that doesn't fit into a full page
         if len(blkdata) % cdb_consts.PAGE_SIZE != 0:
             remaining_data = blkdata[pages * cdb_consts.PAGE_SIZE:]
-            assert True == self.write_epl_page(pages + cdb_consts.EPL_PAGE, remaining_data), \
-                'Failed to write EPL page {:#04x} of the module'.format(pages + cdb_consts.EPL_PAGE)
+            ok = self.write_epl_page(
+                pages + cdb_consts.EPL_PAGE, remaining_data, max_write_length=max_write_length
+            )
+            if ok is not True:
+                raise IOError('Failed to write EPL page {:#04x} of the module'.format(pages + cdb_consts.EPL_PAGE))
 
     def write_epl_block(self, blkaddr, blkdata, timeout=None):
         """
