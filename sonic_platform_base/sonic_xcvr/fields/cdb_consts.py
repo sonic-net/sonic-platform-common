@@ -7,6 +7,8 @@ CDB1_IS_BUSY = "Cdb1IsBusy"
 CDB1_HAS_FAILED = "Cdb1HasFailed"
 CDB1_CMD_STATUS_FIELD = "Cdb1CmdStatus"
 CDB1_COMMAND_RESULT ="Cdb1CommandResult"
+CDB_ADVER_FIELD = "CdbAdver"
+CDB_MAX_PAGES_EPL = "CdbMaxPagesEPL"
 
 
 #Firmware Info
@@ -60,6 +62,17 @@ CDB_LPL_CMD_START_OFFSET = 128
 RPL_DATA_START_OFFSET = 136
 LPL_MAX_PAYLOAD_SIZE = 116
 EPL_MAX_PAYLOAD_SIZE = 2048
+
+CDB_MAX_PAGES_EPL_MAP = {
+    0: 0,
+    1: 1,
+    2: 2,
+    3: 3,
+    4: 4,
+    5: 8,
+    6: 12,
+    7: 16,
+}
 
 CDB_MAX_ACCESS_HOLD_OFF_PERIOD = 4960 # tCDBF msec
 CDB_MAX_CAPTURE_TIME = 100 # tCDBC msec

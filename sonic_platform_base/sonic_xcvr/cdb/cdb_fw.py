@@ -18,14 +18,32 @@ class CdbFwHandler(CdbCmdHandler):
         super(CdbFwHandler, self).__init__(reader, writer, mem_map)
         self.start_payload_size = 0
         self.is_lpl_only = False
+        self.is_write_supported = True
         self.rw_length_ext = 0
+        self.max_write_length = 0
         self.is_abort_supported = False
         self.timeout_start = None
         self.timeout_abort = None
         self.timeout_write = None
         self.timeout_complete = None
 
-        assert True == self.initFwHandler(), "Failed to initialize firmware handler"
+        if self.initFwHandler() is not True:
+            raise RuntimeError("Failed to initialize firmware handler")
+
+    def _get_epl_max_payload_size(self):
+        """
+        Return maximum EPL payload size in bytes from Page 01h:163[3:0]
+        (CdbMaxPagesEPL), or None if unavailable or unrecognized.
+        """
+        if self.mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL) is None:
+            return None
+        max_pages_epl = self.read(cdb_consts.CDB_MAX_PAGES_EPL)
+        if not isinstance(max_pages_epl, int) or isinstance(max_pages_epl, bool):
+            return None
+        epl_pages = cdb_consts.CDB_MAX_PAGES_EPL_MAP.get(max_pages_epl)
+        if epl_pages is None:
+            return None
+        return epl_pages * cdb_consts.PAGE_SIZE
 
     def initFwHandler(self):
         """
@@ -42,15 +60,31 @@ class CdbFwHandler(CdbCmdHandler):
             return False
 
         mgmt_features_adv = reply.get(cdb_consts.CDB_FIRMWARE_MGMT_ADV, {})
+        write_mechanism = reply[cdb_consts.CDB_WRITE_MECHANISM]
         self.start_payload_size = int(reply[cdb_consts.CDB_START_CMD_PAYLOAD_SIZE])
-        self.is_lpl_only = reply[cdb_consts.CDB_WRITE_MECHANISM] == "LPL"
-        self.rw_length_ext = int(reply[cdb_consts.CDB_READ_WRITE_LENGTH_EXT]) + 8
+        self.is_lpl_only = write_mechanism == "LPL"
+        self.is_write_supported = write_mechanism in ("LPL", "EPL", "LPL and EPL")
+        self.max_write_length = int(reply[cdb_consts.CDB_READ_WRITE_LENGTH_EXT]) + 8
+        self.rw_length_ext = self.max_write_length
         self.is_abort_supported = bool(mgmt_features_adv.get(cdb_consts.CDB_ABORT_CMD_SUPPORTED, 0))
 
-        if self.is_lpl_only:
+        if not self.is_write_supported:
+            self.rw_length_ext = 0
+        elif self.is_lpl_only:
             self.rw_length_ext = min(cdb_consts.LPL_MAX_PAYLOAD_SIZE, self.rw_length_ext)
         else:
-            self.rw_length_ext = min(cdb_consts.EPL_MAX_PAYLOAD_SIZE, self.rw_length_ext)
+            epl_max_payload = self._get_epl_max_payload_size()
+            if epl_max_payload == 0:
+                if write_mechanism == "LPL and EPL":
+                    self.is_lpl_only = True
+                    self.rw_length_ext = min(cdb_consts.LPL_MAX_PAYLOAD_SIZE, self.rw_length_ext)
+                else:
+                    log.log_error("Module advertises EPL write mechanism but 0 EPL pages")
+                    return False
+            elif epl_max_payload is not None:
+                self.rw_length_ext = min(cdb_consts.EPL_MAX_PAYLOAD_SIZE, epl_max_payload)
+            else:
+                self.rw_length_ext = min(cdb_consts.EPL_MAX_PAYLOAD_SIZE, self.rw_length_ext)
 
         multiplier = 10 if mgmt_features_adv.get(cdb_consts.CDB_MAX_DURATION_ENCODING, 0) else 1
         duration_start = reply.get(cdb_consts.CDB_MAX_DURATION_START, 0)
@@ -65,11 +99,30 @@ class CdbFwHandler(CdbCmdHandler):
         
         return True
 
+    def write_epl_pages(self, blkdata, max_write_length=None):
+        """
+        Write EPL pages while enforcing the module's EPL capacity and single-transaction write limit.
+        """
+        if not getattr(self, "is_write_supported", True) or getattr(self, "is_lpl_only", False):
+            raise ValueError("Module does not support EPL writes")
+        epl_limit = getattr(self, "rw_length_ext", 0)
+        if epl_limit > 0 and len(blkdata) > epl_limit:
+            raise ValueError(
+                "Data length {} exceeds module EPL payload limit {}".format(len(blkdata), epl_limit)
+            )
+        module_limit = getattr(self, "max_write_length", 0)
+        if module_limit > 0:
+            if max_write_length is None:
+                max_write_length = module_limit
+            elif max_write_length > 0:
+                max_write_length = min(max_write_length, module_limit)
+        return super(CdbFwHandler, self).write_epl_pages(blkdata, max_write_length=max_write_length)
+
     def get_fw_mgmt_features(self):
         """
         Get firmware management features
         """
-        if self.start_payload_size == 0 and self.rw_length_ext == 0:
+        if not getattr(self, "is_write_supported", True) or (self.start_payload_size == 0 and self.rw_length_ext == 0):
             return None
         return (self.start_payload_size, self.rw_length_ext, self.is_lpl_only, self.is_abort_supported)
 
@@ -115,6 +168,10 @@ class CdbFwHandler(CdbCmdHandler):
         Download firmware image using the CDB command(LPL or EPL)
         :param imgpath: path to the firmware image
         """
+        if not getattr(self, "is_write_supported", True):
+            log.log_error("Module does not support firmware write mechanism")
+            return False, 0
+
         try:
             with open(imgpath, 'rb') as fw_file:
                 # Step 1. Read the initial payload (header)
