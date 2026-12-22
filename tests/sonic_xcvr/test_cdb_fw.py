@@ -2,6 +2,7 @@
 import pytest
 from mock import MagicMock, patch, mock_open, call
 #from unittest.mock import patch, mock_open, call
+from sonic_platform_base.sonic_xcvr.cdb.cdb import CdbCmdHandler
 from sonic_platform_base.sonic_xcvr.cdb.cdb_fw import CdbFwHandler
 from sonic_platform_base.sonic_xcvr.fields import cdb_consts
 
@@ -179,7 +180,7 @@ class TestCdbFwHandler:
     def test_initFwHandler_epl_uses_cdb_max_pages_epl(self, max_pages_epl, rw_len_ext, expected_block_size):
         """Test EPL block size is derived from Page 01h:163[3:0] (CdbMaxPagesEPL)"""
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(self.reader, self.writer, self.mem_map)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.rw_length_ext = 0
@@ -199,7 +200,7 @@ class TestCdbFwHandler:
     def test_initFwHandler_zero_epl_pages_falls_back_to_lpl(self):
         """Test CdbMaxPagesEPL=0 with 'LPL and EPL' falls back to LPL mode"""
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(self.reader, self.writer, self.mem_map)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.rw_length_ext = 0
@@ -219,7 +220,7 @@ class TestCdbFwHandler:
     def test_initFwHandler_epl_only_zero_epl_pages_fails(self):
         """Test EPL-only module reporting CdbMaxPagesEPL=0 fails initialization"""
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(self.reader, self.writer, self.mem_map)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.rw_length_ext = 0
@@ -239,7 +240,7 @@ class TestCdbFwHandler:
     def test_initFwHandler_epl_fallback_on_unrecognized_max_pages(self, bad_value):
         """Test unreadable or reserved CdbMaxPagesEPL falls back to ReadWriteLengthExt"""
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(self.reader, self.writer, self.mem_map)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.rw_length_ext = 0
@@ -270,7 +271,7 @@ class TestCdbFwHandler:
             return None
 
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(fake_reader, self.writer, mem_map)
+        CdbCmdHandler.__init__(handler, fake_reader, self.writer, mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.rw_length_ext = 0
@@ -313,7 +314,7 @@ class TestCdbFwHandler:
             return True
 
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(fake_reader, strict_writer, mem_map)
+        CdbCmdHandler.__init__(handler, fake_reader, strict_writer, mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.rw_length_ext = 0
@@ -344,7 +345,7 @@ class TestCdbFwHandler:
     def test_initFwHandler_unsupported_write_mechanism_preserves_readonly(self, write_mechanism):
         """Test WriteMechanism=None/Unknown with CdbMaxPagesEPL=0 keeps read-only FW info working"""
         handler = object.__new__(CdbFwHandler)
-        super(CdbFwHandler, handler).__init__(self.reader, self.writer, self.mem_map)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
         handler.start_payload_size = 0
         handler.is_lpl_only = False
         handler.is_write_supported = False
