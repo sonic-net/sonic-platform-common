@@ -20,9 +20,10 @@ neither shared ownership nor re-entrancy.
 Actions address a device by its `DeviceKey`, the path the traversal took to
 reach it, which every addressed row carries.  Not by name: names are not
 unique -- two line cards each have a "BIOS" -- and a lookup by name acted on
-whichever device came first.  Not by the indexed base-class accessors either:
-they are 0-based in some places and 1-based in others, and return None rather
-than raising when the index is out of range; a key holds list positions.  A
+whichever device came first. Most keys hold list positions, not the indexed
+base-class accessors' mixed 0-based and 1-based conventions. SFP keys instead
+hold the physical indices supplied by the caller from port_config: only
+`get_sfp(index)` can preserve their meaning across sparse inventories. A
 caller that starts from a name resolves it the way Python's consumers do:
 `get_module_key` as chassisd does, `get_component_key` as fwutil does.
 
@@ -35,9 +36,9 @@ Not everything here is derived.  A method declared `EscapeHatch` has its body
 written by hand in `_escape_hatch.py`, with the reason beside the declaration;
 see meta.pyi.
 
-SFP rows are not yet written.  What the consumers reach and this file does not
-declare is either OMITTED, with the reason it never will be, or DEFERRED, with
-the phase that declares it; `generator/api_coverage.py` counts both.
+What the consumers reach and this file does not declare is either OMITTED,
+with the reason it never will be, or DEFERRED, with the phase that declares it;
+`generator/api_coverage.py` counts both.
 """
 
 from typing import Annotated, ClassVar, Final, Literal, Optional
@@ -69,6 +70,8 @@ from .types import (
     Ampere,
     Celsius,
     DeviceKey,
+    Index,
+    Json,
     Number,
     PositionInParent,
     Percent,
@@ -401,8 +404,7 @@ class FanDrawerInfo:
     # and the name it publishes nothing under (thermalctld:423-426).  Actions
     # reach a drawer by its key, so the name is only ever shown.
     name: Annotated[
-        str, From("DeviceBase.get_name"), Unsupported(on="default", default="N/A")
-    ]
+        str, From("DeviceBase.get_name"), Unsupported(on="default", default="N/A"), Unguarded()]
     # Where the device is, and what every action on it takes; see DeviceKey.
     key: Annotated[DeviceKey, Key()]
     # No default here on purpose.  `DeviceBase.get_position_in_parent`
@@ -415,19 +417,24 @@ class FanDrawerInfo:
     # it replaces does.  Measured on hardware: PDB rows, where Mellanox does not
     # implement the getter, were published as 0 by psud and as -1 by the port.
     position_in_parent: Annotated[
-        Optional[PositionInParent], From("DeviceBase.get_position_in_parent"),
-    ]
-    presence: Annotated[bool, From("DeviceBase.get_presence"), Unsupported(on="default", default=False)]
-    status: Annotated[Optional[bool], From("DeviceBase.get_status")]
+        Optional[PositionInParent], From("DeviceBase.get_position_in_parent"), Unguarded()]
+    presence: Annotated[bool, From("DeviceBase.get_presence"), Unsupported(on="default", default=False), Unguarded()]
+    status: Annotated[Optional[bool], From("DeviceBase.get_status"), Unguarded()]
     is_replaceable: Annotated[
-        bool, From("DeviceBase.is_replaceable"), Unsupported(on="default", default=False)
-    ]
-    model: Annotated[Optional[str], From("DeviceBase.get_model")]
-    serial: Annotated[Optional[str], From("DeviceBase.get_serial")]
+        bool, From("DeviceBase.is_replaceable"), Unsupported(on="default", default=False), Unguarded()]
+    model: Annotated[Optional[str], From("DeviceBase.get_model"), Unguarded()]
+    serial: Annotated[Optional[str], From("DeviceBase.get_serial"), Unguarded()]
     status_led: Annotated[Optional[str], From("FanDrawerBase.get_status_led")]
     maximum_consumed_power: Annotated[
-        Optional[Watt], From("FanDrawerBase.get_maximum_consumed_power"), _MISSING
-    ]
+        Optional[Watt], From("FanDrawerBase.get_maximum_consumed_power"), _MISSING,
+        Unsupported(on="default", default=0.0, preserve_none=True), Unguarded()]
+
+    name_text: Annotated[Optional[str], From("DeviceBase.get_name"), Unguarded()]
+
+    # LED failures belong to this drawer; metadata failures still propagate.
+    error: Annotated[Optional[str], RowError()]
+    error_repr: Annotated[Optional[str], RowError(repr=True)]
+    error_column: Annotated[Optional[str], RowError(column=True)]
 
     def __init__(self, **fields: object) -> None:
         """Keyword-only.  The columns are the fields declared above; naming
@@ -521,6 +528,13 @@ class PsuInfo:
     ]
     maximum_supplied_power: Annotated[
         Optional[Watt], From("PsuBase.get_maximum_supplied_power"), _MISSING,
+        ReadIf("presence", truthy=True),
+    ]
+    # Publication keeps an unavailable value unknown. Only the power budget
+    # substitutes zero for an unsupported getter, while preserving None.
+    maximum_supplied_power_for_budget: Annotated[
+        Optional[Watt], From("PsuBase.get_maximum_supplied_power"), _MISSING,
+        Unsupported(on="default", default=0.0, preserve_none=True),
         ReadIf("presence", truthy=True),
     ]
     power_warning_suppress_threshold: Annotated[
@@ -642,7 +656,8 @@ class ModuleInfo:
     base_mac: Annotated[Optional[str], From("ModuleBase.get_base_mac")]
     dpu_id: Annotated[Optional[int], From("ModuleBase.get_dpu_id"), _MISSING]
     maximum_consumed_power: Annotated[
-        Optional[Watt], From("ModuleBase.get_maximum_consumed_power"), _MISSING
+        Optional[Watt], From("ModuleBase.get_maximum_consumed_power"), _MISSING,
+        Unsupported(on="default", default=0.0, preserve_none=True),
     ]
     midplane_ip: Annotated[Optional[str], From("ModuleBase.get_midplane_ip")]
     # Another `return NotImplementedError`, so absent rather than truthy.
@@ -652,6 +667,15 @@ class ModuleInfo:
     state_transition: Annotated[
         Optional[bool], From("ModuleBase.get_module_state_transition"), WithName()
     ]
+
+    # Publication keeps the vendor's spelling, while the typed columns above
+    # remain available for decisions and recovery.
+    name_text: Annotated[Optional[str], From("ModuleBase.get_name")]
+    presence_text: Annotated[Optional[str], From("DeviceBase.get_presence")]
+    replaceable_text: Annotated[Optional[str], From("DeviceBase.is_replaceable")]
+    slot_text: Annotated[Optional[str], From("ModuleBase.get_slot")]
+    oper_status_text: Annotated[Optional[str], From("ModuleBase.get_oper_status")]
+    shutdown_allowed: Annotated[Optional[str], From("ModuleBase.is_shutdown_allowed", as_text=True)]
 
     def __init__(self, **fields: object) -> None:
         """Keyword-only, as every row is."""
@@ -867,13 +891,20 @@ class LeakSensorInfo:
     # rather than a handle, because what the daemon needs off the profile is
     # two scalars and it needs them on every sensor it escalates.
     profile_type: Annotated[
-        Optional[str], From("LeakageSensorBase.get_leak_profile.get_type")
+        Optional[str], From("LeakageSensorBase.get_leak_profile.get_type"),
+        ReadIf("is_ok", truthy=True,
+               all_of=(("is_leak", True), ("severity", "MINOR"))),
     ]
     profile_max_minor_duration_sec: Annotated[
         Optional[int],
         From("LeakageSensorBase.get_leak_profile.get_leak_max_minor_duration_sec"),
         _MISSING,
+        ReadIf("is_ok", truthy=True,
+               all_of=(("is_leak", True), ("severity", "MINOR"))),
     ]
+
+    # The cycle snapshot applies the API's strict True identity rule.
+    is_test: Annotated[Optional[bool], From("LeakageSensorBase.is_test_leak")]
 
     def __init__(self, **fields: object) -> None:
         """Keyword-only, as every row is."""
@@ -915,6 +946,31 @@ class WatchdogInfo:
                 optional=True,
             ),
         )
+    )
+
+
+class SfpInfo:
+    """A chassis transceiver slot, including empty cages.
+
+    Inventory does not read EEPROM or latched flags. Reads and actions address
+    the key individually so a presence check cannot consume a DOM alarm, and
+    CMIS bring-up need not decode an entire module for one state field.
+    `index` is the vendor's physical port index, also used by change events;
+    it is never a position in get_all_sfps().
+    """
+
+    key: Annotated[DeviceKey, Key()]
+    index: Annotated[Index, Parent()]
+
+    def __init__(self, **fields: object) -> None:
+        """Keyword-only, as every row is."""
+
+    ORDER: ClassVar[Flatten] = Flatten(
+        sources=(FlattenSource(
+            "ChassisBase.get_sfp", indices="indices", parent_default="chassis 1",
+            sets=(("index", "@index"),),
+        ),),
+        serialized=True,
     )
 
 
@@ -1214,12 +1270,12 @@ OMITTED: Final[tuple[tuple[str, str], ...]] = (
     ("ChassisBase.get_num_psus", "len(get_psus())"),
     ("ChassisBase.get_num_pdbs", "len(get_psus()) filtered on kind"),
     ("ChassisBase.get_num_thermals", "len(get_thermals())"),
-    ("ChassisBase.get_num_sfps", "len(get_sfps())"),
+    ("ChassisBase.get_num_sfps", "the caller supplies physical indices from port_config"),
     ("ModuleBase.get_num_components", "len(get_components()) filtered on parent"),
     ("ModuleBase.get_num_fans", "len(get_fans()) filtered on parent"),
     ("ModuleBase.get_num_psus", "len(get_psus()) filtered on parent"),
     ("ModuleBase.get_num_thermals", "len(get_thermals()) filtered on parent"),
-    ("ModuleBase.get_num_sfps", "len(get_sfps()) filtered on parent"),
+    ("ModuleBase.get_num_sfps", "the caller supplies physical indices from port_config"),
     ("PsuBase.get_num_fans", "len(get_fans()) filtered on parent"),
     ("PsuBase.get_num_thermals", "len(get_thermals()) filtered on parent"),
     ("FanDrawerBase.get_num_fans", "len(get_fans()) filtered on parent"),
@@ -1234,8 +1290,6 @@ OMITTED: Final[tuple[tuple[str, str], ...]] = (
     ("ChassisBase.get_psu", "rows are addressed by key"),
     ("ChassisBase.get_pdb", "rows are addressed by key"),
     ("ChassisBase.get_thermal", "rows are addressed by key"),
-    ("ChassisBase.get_sfp", "rows are addressed by key"),
-    ("ChassisBase.get_cpo", "rows are addressed by key"),
     ("ModuleBase.get_component", "rows are addressed by key"),
     ("ModuleBase.get_fan", "rows are addressed by key"),
     ("ModuleBase.get_psu", "rows are addressed by key"),
@@ -1250,6 +1304,8 @@ OMITTED: Final[tuple[tuple[str, str], ...]] = (
     # module or its PSU; adding this source would double-count on a platform
     # that implements both, and thermalctld does not use it.
     ("ChassisBase.get_all_fans", "already reached through drawer, module or PSU"),
+    ("ChassisBase.get_all_sfps", "filtered list positions are not physical port indices"),
+    ("ModuleBase.get_all_sfps", "the caller supplies physical indices to get_sfps"),
     # Returns the same objects as get_all_leak_sensors(); the docstring says
     # List[str] and the annotation says otherwise, and no consumer reads it as
     # anything but the sensor list.
@@ -1299,27 +1355,17 @@ OMITTED: Final[tuple[tuple[str, str], ...]] = (
 # xcvrd and sfputil read the Python platform API until then.  The other two
 # are reached only by the CLI, which keeps reading Python until its bindings.
 DEFERRED: Final[tuple[tuple[str, str], ...]] = (
-    ("ChassisBase.get_all_sfps", "transceivers: the sonic_xcvr phase"),
-    ("ModuleBase.get_all_sfps", "transceivers: the sonic_xcvr phase"),
+    ("ChassisBase.get_cpo", "the CPO phase: co-packaged optics ports are not yet covered"),
     ("ChassisBase.get_port_or_cage_type", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_error_description", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_lpmode", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_num_thermals", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_power_override", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_reset_status", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_rx_los", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_rx_power", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_transceiver_info", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_transceiver_threshold_info", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_bias", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_disable", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_disable_channel", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_fault", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_power", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_xcvr_api", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.remove_xcvr_api", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.reset", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.set_lpmode", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.set_power", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.set_power_override", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.tx_disable", "transceivers: the sonic_xcvr phase"),
@@ -1331,6 +1377,28 @@ DEFERRED: Final[tuple[tuple[str, str], ...]] = (
     ("SsdUtil.get_vendor_output", "the CLI phase: only ssdutil --vendor reaches it"),
     ("EmmcUtil.get_vendor_output", "the CLI phase: only ssdutil --vendor reaches it"),
     ("UsbUtil.get_vendor_output", "the CLI phase: only ssdutil --vendor reaches it"),
+)
+
+# These methods are implemented, but their Json schemas are not yet typed.
+# Unlike DEFERRED, this tracks facade methods, not missing base-class calls.
+# The generator rejects stale entries and untracked Json results.
+DEFERRED_JSON: Final[tuple[tuple[str, str], ...]] = (
+    ("sfp_get_transceiver_info", "typed module identity and vendor extensions"),
+    ("sfp_get_transceiver_info_firmware_versions", "typed firmware versions"),
+    ("sfp_get_transceiver_status", "typed module and lane status"),
+    ("sfp_get_transceiver_status_flags", "typed module and lane flags"),
+    ("sfp_get_transceiver_dom_real_value", "typed DOM readings with units"),
+    ("sfp_get_transceiver_dom_flags", "typed DOM alarm and warning flags"),
+    ("sfp_get_transceiver_threshold_info", "typed thresholds with units"),
+    ("sfp_get_transceiver_pm", "typed legacy performance monitoring"),
+    ("sfp_get_transceiver_vdm_real_value_basic", "typed VDM readings with units"),
+    ("sfp_get_transceiver_vdm_real_value_statistic", "typed VDM statistics"),
+    ("sfp_get_transceiver_vdm_flags", "typed VDM alarm and warning flags"),
+    ("sfp_get_transceiver_vdm_thresholds", "typed VDM thresholds with units"),
+    ("sfp_get_application_advertisement", "typed CMIS applications"),
+    ("sfp_get_datapath_state", "typed per-lane datapath states"),
+    ("sfp_get_config_datapath_hostlane_status", "typed per-lane configuration status"),
+    ("sfp_get_dpinit_pending", "typed per-lane initialization status"),
 )
 
 # --------------------------------------------------------------------------
@@ -1356,6 +1424,15 @@ class PlatformApi:
         """
 
     # -- snapshots ---------------------------------------------------------
+
+    @platform_method(Snapshot())
+    def get_sfps(self, indices: list[Index]) -> list[SfpInfo]:
+        """Slots at port_config's physical indices, in the requested order.
+
+        Reach each slot through get_sfp(index), never get_all_sfps(). Missing
+        indices are skipped without shifting any other slot's key or index.
+        Empty cages still have rows. No EEPROM or latched flags are read.
+        """
 
     # Projected: pcied reads one of these twenty columns
     # (`is_smartswitch`) and psud one (`is_modular_chassis`); chassisd
@@ -1387,8 +1464,16 @@ class PlatformApi:
     # `Snapshot.absorbs`.
     @platform_method(Snapshot(projected=True, per_row_errors=True, absorbable=True))
     def get_fans(self) -> list[FanInfo]: ...
+
+    @platform_method(EscapeHatch(
+        reaches=("PsuBase.get_all_fans",),
+        columns=("status_led",),
+        detail_columns=("speed_pct", "direction"),
+        reason="psud reads only one PSU's fans, with details on insertion and LEDs on steady passes."
+    ))
+    def get_psu_fans(self, key: DeviceKey, include_details: bool) -> list[FanInfo]: ...
     # Projected: thermalctld reads eight of these nine columns, psud three.
-    @platform_method(Snapshot(projected=True))
+    @platform_method(Snapshot(projected=True, per_row_errors=True))
     def get_fan_drawers(self) -> list[FanDrawerInfo]: ...
     # Absorbs: psud reads every column of a PSU through `try_get`, which takes
     # any exception for "no answer" (psud:271-292).
@@ -1402,6 +1487,12 @@ class PlatformApi:
     @platform_method(Snapshot())
     def get_leak_profiles(self) -> list[LeakProfile]:
         """The leak policies, which thermalctld publishes once at start-up."""
+
+    @platform_method(EscapeHatch(
+        reaches=("LiquidCoolingBase.get_major_leak_num_min_sensors",),
+        reason="A system-wide liquid-cooling policy value, not a sensor column."
+    ))
+    def get_major_leak_num_min_sensors(self) -> Optional[int]: ...
 
     @platform_method(Snapshot())
     def get_leak_sensors(self) -> list[LeakSensorInfo]: ...
@@ -1421,6 +1512,147 @@ class PlatformApi:
         singleton accessor would have to invent a row to say so.
         """
 
+
+    # -- transceivers -----------------------------------------------------
+
+    @platform_method(On(row="SfpInfo"), Calls("DeviceBase.get_presence"))
+    def sfp_get_presence(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("DeviceBase.is_replaceable"))
+    def sfp_is_replaceable(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_reset_status"))
+    def sfp_get_reset_status(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_lpmode"))
+    def sfp_get_lpmode(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_error_description"))
+    def sfp_get_error_description(self, sfp: DeviceKey) -> Optional[str]: ...
+
+    @platform_method(On(row="SfpInfo"), EscapeHatch(
+        reason="sfp_type is a vendor attribute, not a base-class getter.",
+    ))
+    def sfp_get_type(self, sfp: DeviceKey) -> str:
+        """The slot's sfp_type attribute, for example QSFP_DD."""
+
+    @platform_method(On(row="SfpInfo"), EscapeHatch(
+        reason="Legacy PM capability probing must not invoke a getter or "
+        "consume latched flags; hasattr is not a base-class call.",
+    ))
+    def sfp_uses_legacy_pm(self, sfp: DeviceKey) -> bool:
+        """Whether PM exists without the newer VDM capability interface.
+
+        Tests for get_transceiver_pm and the absence of
+        is_transceiver_vdm_supported, without invoking either method.
+        """
+
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_transceiver_info"))
+    def sfp_get_transceiver_info(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_info_firmware_versions"))
+    def sfp_get_transceiver_info_firmware_versions(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_status"))
+    def sfp_get_transceiver_status(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_status_flags"))
+    def sfp_get_transceiver_status_flags(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), EscapeHatch(
+        reaches=("SfpOptoeBase.get_transceiver_dom_real_value", "SfpBase.get_transceiver_bulk_status"),
+        reason="Use bulk status only when the modern DOM method is absent, "
+        "not when it returns None or raises.",
+    ))
+    def sfp_get_transceiver_dom_real_value(self, sfp: DeviceKey) -> Json:
+        """DOM readings, with the legacy bulk-status fallback."""
+
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_dom_flags"))
+    def sfp_get_transceiver_dom_flags(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_transceiver_threshold_info"))
+    def sfp_get_transceiver_threshold_info(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_temperature"))
+    def sfp_get_temperature(self, sfp: DeviceKey) -> Optional[Celsius]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_pm"))
+    def sfp_get_transceiver_pm(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.is_transceiver_vdm_supported"))
+    def sfp_is_transceiver_vdm_supported(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.is_vdm_statistic_supported"))
+    def sfp_is_vdm_statistic_supported(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_vdm_real_value_basic"))
+    def sfp_get_transceiver_vdm_real_value_basic(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_vdm_real_value_statistic"))
+    def sfp_get_transceiver_vdm_real_value_statistic(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_vdm_flags"))
+    def sfp_get_transceiver_vdm_flags(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_transceiver_vdm_thresholds"))
+    def sfp_get_transceiver_vdm_thresholds(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_vdm_freeze_status"))
+    def sfp_get_vdm_freeze_status(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.get_vdm_unfreeze_status"))
+    def sfp_get_vdm_unfreeze_status(self, sfp: DeviceKey) -> Optional[bool]: ...
+
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.set_lpmode"))
+    def sfp_set_lpmode(self, sfp: DeviceKey, on: bool) -> Optional[bool]:
+        """Set low-power mode through the SFP-level vendor hook.
+
+        For SFF-8472 modules (and vendor overrides that manage LPMode at the
+        slot level). On CMIS modules, `SfpOptoeBase.set_lpmode` waits for
+        `ModuleReady` while holding the slot lock; use `sfp_set_xcvr_lpmode`
+        for non-blocking CMIS/SFF-8636 decoder control.
+        """
+
+    @platform_method(On(row="SfpInfo"), EscapeHatch(
+        reason="Calls the decoder's set_lpmode directly, passing "
+        "wait_state_change=False on CMIS decoders so bring-up does not block "
+        "under the slot lock.",
+    ))
+    def sfp_set_xcvr_lpmode(self, sfp: DeviceKey, on: bool) -> Optional[bool]:
+        """Set low-power mode directly on the slot's transceiver decoder.
+
+        Passes `wait_state_change=False` when supported (CMIS) so the call
+        returns immediately without waiting for `ModuleReady` under the slot
+        lock. Returns `None` if no decoder is available; raises
+        `NotImplementedError` if the decoder does not define `set_lpmode`.
+        """
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.reset"))
+    def sfp_reset(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.remove_xcvr_api"))
+    def sfp_remove_xcvr_api(self, sfp: DeviceKey) -> None: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.freeze_vdm_stats"))
+    def sfp_freeze_vdm_stats(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpOptoeBase.unfreeze_vdm_stats"))
+    def sfp_unfreeze_vdm_stats(self, sfp: DeviceKey) -> Optional[bool]: ...
+
+    @platform_method(On(row="SfpInfo"), EscapeHatch(
+        reason="Normalise the inherited EEPROM hook's bytearray to bytes, "
+        "preserving a None read miss.",
+    ))
+    def sfp_read_eeprom(self, sfp: DeviceKey, offset: int, num_bytes: int) -> Optional[bytes]:
+        """Read at an optoe-linear offset. None means the read failed."""
+
+    @platform_method(On(row="SfpInfo"), EscapeHatch(
+        reason="The inherited EEPROM hook requires a bytearray buffer and a "
+        "length derived from the supplied transport bytes.",
+    ))
+    def sfp_write_eeprom(self, sfp: DeviceKey, offset: int, data: bytes) -> Optional[bool]:
+        """Write at an optoe-linear offset, returning the vendor result.
+
+        Transport uses bytes; the vendor receives its required bytearray.
+        """
+
+    # Resolve get_xcvr_api on every call: module replacement invalidates its
+    # cache on the same SFP object the inventory and change-event paths use.
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.is_flat_memory"))
+    def sfp_is_flat_memory(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_module_type_abbreviation"))
+    def sfp_get_module_type_abbreviation(self, sfp: DeviceKey) -> Optional[str]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.is_coherent_module"))
+    def sfp_is_coherent_module(self, sfp: DeviceKey) -> Optional[bool]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_module_state"))
+    def sfp_get_module_state(self, sfp: DeviceKey) -> Optional[str]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_cmis_rev"))
+    def sfp_get_cmis_rev(self, sfp: DeviceKey) -> Optional[str]: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_application_advertisement"))
+    def sfp_get_application_advertisement(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_datapath_state"))
+    def sfp_get_datapath_state(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_config_datapath_hostlane_status"))
+    def sfp_get_config_datapath_hostlane_status(self, sfp: DeviceKey) -> Json: ...
+    @platform_method(On(row="SfpInfo"), Calls("SfpBase.get_xcvr_api.get_dpinit_pending"))
+    def sfp_get_dpinit_pending(self, sfp: DeviceKey) -> Json: ...
 
     # -- actions, addressed by key ----------------------------------------
     #
@@ -1532,13 +1764,26 @@ class PlatformApi:
 
     @platform_method(
         On(row="ModuleInfo", pass_key=True),
+        Calls("ModuleBase.get_module_state_transition"),
+    )
+    def get_module_state_transition(self, module: DeviceKey) -> Optional[bool]:
+        """Read one module's live transition flag without polling its peers.
+
+        chassisd must check the lock immediately before recovery, using the
+        module's own name, rather than a cached all-module snapshot.
+        """
+
+    @platform_method(
+        On(row="ModuleInfo", pass_key=True),
         Calls("ModuleBase.set_module_state_transition"),
     )
     def set_module_state_transition(self, module: DeviceKey, transition_type: str) -> Optional[bool]:
         """`pass_key`: the base class takes the module's own name as well.
 
-        False is the answer that matters: another operation holds the module
-        and has not timed out, and the caller must leave it alone.
+        Only True confirms that the transition lock was acquired. False
+        means another operation holds it; None means the module name or lock
+        result is unavailable. Both False and None must be treated as lock
+        not acquired: the caller must not proceed with recovery.
         """
 
     @platform_method(
@@ -1807,8 +2052,8 @@ class PlatformApi:
 
         `read_failed` when the platform could not read it, `update_failed`
         when it read it and could not write the table; the daemon logs which
-        (syseepromd:85-96), and the table is left as it was rather than
-        half-written.
+        (syseepromd:85-96). The vendor writer may have published a partial
+        table before reporting an update failure.
         """
 
 
@@ -1884,6 +2129,8 @@ class PlatformApi:
             reaches=(
                 "ChassisBase.get_change_event",
                 "ModuleBase.get_change_event",
+                "ChassisBase.get_sfp",
+                "SfpBase.remove_xcvr_api",
             ),
             reason="get_change_event returns a two-level mapping whose leaf is a "
             "stringly-typed enumeration documented only in prose, and whose outer "
@@ -1898,5 +2145,8 @@ class PlatformApi:
 
         `timeout_ms=0` blocks indefinitely, which is what the base class means
         by it and what the daemons rely on.
-        """
 
+        The wait holds no device lock. Insert/remove events invalidate the
+        affected slot's decoder under its lock before returning, so decoder
+        construction overlapping the vendor's wait cannot restore stale state.
+        """

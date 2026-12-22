@@ -468,7 +468,7 @@ class Sff8024(XcvrCodes):
         144: '200G-DR2-LPO',
         145: '400G-DR4-LPO',
         146: '800G-DR8-LPO',
-        147: '800G-FR4-LPO'
+        147: '400G-FR4-LPO'
     }
 
     # Passive and Linear Active Copper Cable and Passive Loopback media interface codes

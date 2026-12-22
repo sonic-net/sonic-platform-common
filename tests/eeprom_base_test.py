@@ -1,6 +1,5 @@
 import os
 import pytest
-import subprocess
 from unittest import mock
 from unittest.mock import patch, MagicMock
 from sonic_platform_base.sonic_eeprom import eeprom_base, eeprom_tlvinfo
@@ -9,6 +8,8 @@ EEPROM_HEX_FILE = "syseeprom.hex"
 TEST_PATH = os.path.dirname(os.path.abspath(__file__))
 EEPROM_HEX_FILE_FULL_PATH = os.path.join(TEST_PATH, EEPROM_HEX_FILE)
 EEPROM_SYMLINK_FULL_PATH = os.path.join(TEST_PATH, EEPROM_SYMLINK)
+
+
 class TestEepromTlvinfo:
 
     @classmethod
@@ -37,13 +38,16 @@ class TestEepromTlvinfo:
         """
         if not os.path.exists(os.path.dirname(EEPROM_HEX_FILE_FULL_PATH)):
             assert False, "File {} is not exist".format(EEPROM_HEX_FILE_FULL_PATH)
-        subprocess.check_call(['/usr/bin/xxd', '-r', '-p', EEPROM_HEX_FILE_FULL_PATH, EEPROM_SYMLINK_FULL_PATH])
+        with open(EEPROM_HEX_FILE_FULL_PATH) as source:
+            payload = bytes.fromhex(source.read())
+        with open(EEPROM_SYMLINK_FULL_PATH, 'wb') as output:
+            output.write(payload)
     
     @classmethod
     def teardown_class(cls):
         # Remove the mock eeprom after test
-        if os.path.exists(os.path.dirname(EEPROM_HEX_FILE_FULL_PATH)):
-            subprocess.check_call(['rm', '-f', EEPROM_SYMLINK_FULL_PATH])
+        if os.path.exists(EEPROM_SYMLINK_FULL_PATH):
+            os.remove(EEPROM_SYMLINK_FULL_PATH)
 
     def test_eeprom_tlvinfo_read_api(self):
         # Test using the api to fetch Base MAC, Switch Addr Range, Model,
@@ -158,20 +162,20 @@ class TestEepromTlvinfo:
             assert exit_mock.called
 
     def test_eeprom_tlvinfo_update_eeprom_db(self):
-        # Test updating eeprom to DB by mocking the STATE_DB connector hmset.
-        # Inject a mock connector before touching .state_db so the property
-        # never builds a real SonicV2Connector / connects to STATE_DB.
         eeprom_class = eeprom_tlvinfo.TlvInfoDecoder(EEPROM_SYMLINK_FULL_PATH, 0, '', True)
         eeprom = eeprom_class.read_eeprom()
         eeprom_class._state_db = mock.MagicMock()
-        eeprom_class._state_db.hmset = mock.MagicMock(return_value = True)
-        assert(0 == eeprom_class.update_eeprom_db(eeprom))
+        writer = mock.MagicMock()
+        writer.hmset.return_value = True
+        with mock.patch('swsscommon.swsscommon.SonicV2Connector', return_value=writer) as connector:
+            assert 0 == eeprom_class.update_eeprom_db(eeprom)
+        connector.assert_called_once_with(use_unix_socket_path=True, authenticate=True)
+        writer.connect.assert_called_once_with(writer.STATE_DB, retry_on=False)
+        eeprom_class._state_db.hmset.assert_not_called()
 
-        # _hmset must coerce every value to str: SonicV2Connector.hmset takes a
-        # map<string,string> and rejects ints, whereas redis-py stringified
-        # them implicitly. Assert on every captured hmset call.
-        assert eeprom_class._state_db.hmset.call_count > 0
-        for call in eeprom_class._state_db.hmset.call_args_list:
+        # Keep the value-conversion regression on the visitor's owned writer.
+        assert writer.hmset.call_count > 0
+        for call in writer.hmset.call_args_list:
             fvs = call.args[2]
             for field, value in fvs.items():
                 assert isinstance(value, str), \
@@ -186,10 +190,8 @@ class TestEepromTlvinfo:
         # asserted below.
         eeprom_class = eeprom_tlvinfo.TlvInfoDecoder(EEPROM_SYMLINK_FULL_PATH, 0, '', True)
 
-        # Inject a mock connector before touching .state_db so the property
-        # never builds a real SonicV2Connector / connects to STATE_DB.
-        eeprom_class._state_db = mock.MagicMock()
-        state_db = eeprom_class.state_db
+        state_db = mock.MagicMock()
+        state_db.STATE_DB = 'STATE_DB'
         db_values = {
             ('EEPROM_INFO|State', 'Initialized'): '1',
             # Trailing NUL must be stripped by _redis_hget.rstrip('\0').
@@ -208,7 +210,11 @@ class TestEepromTlvinfo:
 
         state_db.get = mock.MagicMock(side_effect=fake_get)
 
-        assert(0 == eeprom_class.read_eeprom_db())
+        with mock.patch('swsscommon.swsscommon.SonicV2Connector', return_value=state_db) as connector:
+            assert eeprom_class.read_eeprom_db() == 0
+            assert eeprom_class.state_db is state_db
+        connector.assert_called_once_with(use_unix_socket_path=True)
+        state_db.connect.assert_called_once_with('STATE_DB', retry_on=False)
 
         # The Initialized gate and the header/checksum fields must have been
         # read from STATE_DB via the connector.

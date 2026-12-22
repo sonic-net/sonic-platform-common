@@ -140,6 +140,7 @@ def _field(node, consts):
         if name == 'From':
             spec.from_ = args[0] if args else kw['path']
             spec.at = kw.get('at', args[1] if len(args) > 1 else None)
+            spec.as_text = kw.get('as_text', args[2] if len(args) > 2 else False)
         elif name == 'Parent':
             spec.is_parent = True
         elif name == 'Key':
@@ -161,6 +162,13 @@ def _field(node, consts):
             spec.read_if = args[0] if args else kw['column']
             spec.read_if_truthy = bool(kw.get('truthy', False))
             spec.read_if_absorbing = bool(kw.get('when_absorbing', True))
+            spec.read_if_all = tuple(kw.get('all_of', ()))
+            if any(not isinstance(item, tuple) or len(item) != 2
+                   or not isinstance(item[0], str)
+                   or not isinstance(item[1], (str, bool, int, float, type(None)))
+                   for item in spec.read_if_all):
+                raise ParseError('%s: ReadIf(all_of=...) requires (column, literal) pairs'
+                                 % spec.name)
         elif name == 'RowError':
             as_repr = kw.get('repr', args[0] if args else False)
             as_column = kw.get('column', args[1] if len(args) > 1 else False)
@@ -173,6 +181,9 @@ def _field(node, consts):
         elif name == 'Unsupported':
             spec.unsupported_on = kw.get('on', args[0] if args else 'none')
             spec.default = kw.get('default', args[1] if len(args) > 1 else None)
+            spec.preserve_none = bool(kw.get('preserve_none', False))
+            if spec.preserve_none and spec.unsupported_on != 'default':
+                raise ParseError('%s: preserve_none requires a declared default' % spec.name)
             # 'error' was declared and never generated: it read exactly as
             # 'none'.  Refused rather than accepted, because the stub is the
             # contract and a value that changes nothing is a promise nobody keeps.
@@ -181,6 +192,14 @@ def _field(node, consts):
                                  ' "none" or "default"' % (spec.name, spec.unsupported_on))
         else:
             raise ParseError('%s: unknown field metadata %r' % (spec.name, name))
+    if spec.as_text:
+        if spec.base != 'str' or '.' in spec.getter or spec.at is not None:
+            raise ParseError('%s: as_text requires a direct string column' % spec.name)
+        if spec.narrowed or spec.with_name or spec.preserve_none:
+            raise ParseError('%s: as_text cannot be combined with Narrowed(), WithName()'
+                             ' or preserve_none' % spec.name)
+    if spec.preserve_none and spec.narrowed:
+        raise ParseError('%s: preserve_none cannot be combined with Narrowed()' % spec.name)
     return spec
 
 
@@ -234,6 +253,13 @@ def _sources(node, consts):
         if parent_missing and not (skw.get('parent') and via):
             raise ParseError('%s: parent_missing needs a parent getter to apply to' % label)
         sets = tuple(skw.get('sets', ()))
+        indices = skw.get('indices')
+        if indices and (not from_ or mapping or provider or skw.get('single')
+                        or skw.get('index_from_previous')):
+            raise ParseError('%s: indices needs an indexed from_ source, not a list,'
+                             ' mapping, provider or singleton' % label)
+        if any(v == '@index' for _f, v in sets) and not indices:
+            raise ParseError('%s: "@index" needs an indices source' % label)
         if any(v == '@parent_raw' for _f, v in sets) and not (skw.get('parent') and via):
             raise ParseError('%s: "@parent_raw" needs a parent getter to read' % label)
         if sum(1 for x in (from_, mapping, provider) if x) != 1:
@@ -267,6 +293,7 @@ def _sources(node, consts):
                                  % (label, prev.parent_default[0], pd[0]))
         out.append(SourceSpec(
             from_=from_,
+            indices=indices,
             mapping=mapping,
             provider=provider,
             via=via,
@@ -282,7 +309,7 @@ def _sources(node, consts):
             reaches=tuple(skw.get('reaches', ())),
             sets=sets,
         ))
-    return out
+    return out, bool(kw.get('serialized', False))
 
 
 def _method(node, consts):
@@ -329,7 +356,7 @@ def _method(node, consts):
                                  ' action raises NotImplementedError for a missing method'
                                  ' and passes on anything else; see Calls' % spec.name)
             elif name == 'On':
-                spec.row = kw.get('row', args[0] if args else None)
+                spec.row = spec.on_row = kw.get('row', args[0] if args else None)
                 spec.pass_key = bool(kw.get('pass_key', False))
             elif name == 'Calls':
                 spec.calls = kw.get('path', args[0] if args else None)
@@ -339,6 +366,8 @@ def _method(node, consts):
                 spec.kind = 'escape'
                 spec.escape_reason = kw.get('reason', args[0] if args else '')
                 spec.reaches = tuple(kw.get('reaches', ()))
+                spec.columns = tuple(kw.get('columns', ()))
+                spec.detail_columns = tuple(kw.get('detail_columns', ()))
             else:
                 raise ParseError('%s: unknown method metadata %r' % (spec.name, name))
 
@@ -359,7 +388,8 @@ def parse(path=FACADE_PYI):
     tree = ast.parse(open(path).read(), filename=path)
     consts = _module_consts(tree)
     model = Model(enums=_literal_aliases(tree), omitted=_listed(tree, 'OMITTED'),
-                  deferred=_listed(tree, 'DEFERRED'))
+                  deferred=_listed(tree, 'DEFERRED'),
+                  deferred_json=_listed(tree, 'DEFERRED_JSON'))
 
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
@@ -374,7 +404,7 @@ def parse(path=FACADE_PYI):
         for item in node.body:
             if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                 if item.target.id == 'ORDER':
-                    row.sources = _sources(item, consts)
+                    row.sources, row.serialized = _sources(item, consts)
                 else:
                     f = _field(item, consts)
                     if f:
@@ -490,10 +520,14 @@ def _validate_guard(row, snap):
             raise ParseError('%s.name: a skipped row still reads its name, so on a'
                              ' skippable row it is Unguarded()' % row.name)
         if f.read_if is not None:
-            src = earlier.get(f.read_if)
-            if src is None or not src.from_:
-                raise ParseError('%s.%s: ReadIf(%r) names no column read before it'
-                                 % (row.name, f.name, f.read_if))
+            for column in (f.read_if,) + tuple(item[0] for item in f.read_if_all):
+                src = earlier.get(column)
+                if src is None or not src.from_:
+                    raise ParseError('%s.%s: ReadIf(%r) names no column read before it'
+                                     % (row.name, f.name, column))
+                if f.unguarded != src.unguarded:
+                    raise ParseError('%s.%s: ReadIf(%r) across the guard; both sides or neither'
+                                     % (row.name, f.name, column))
             # Not read is absent: None, or the declared default where there is
             # one -- what a declined column holds too.
             if not f.from_ or not (f.optional or f.unsupported_on == 'default'):
@@ -502,9 +536,6 @@ def _validate_guard(row, snap):
             if not f.read_if_absorbing and not absorbable:
                 raise ParseError('%s.%s: ReadIf(when_absorbing=False) means something only'
                                  ' on a snapshot that is absorbable' % (row.name, f.name))
-            if f.unguarded != src.unguarded:
-                raise ParseError('%s.%s: ReadIf(%r) across the guard; both sides or neither'
-                                 % (row.name, f.name, f.read_if))
         earlier[f.name] = f
 
 
@@ -525,6 +556,11 @@ def _validate(model):
                 % (row.name,
                    'a singleton' if row.singleton else 'nested in another row'))
         for src in row.sources:
+            if src.indices:
+                snap = snapshots.get(row.name)
+                if snap is None or dict(snap.params).get(src.indices) != 'list[Index]':
+                    raise ParseError('%s: indices=%r needs a snapshot parameter of type'
+                                     ' list[Index]' % (row.name, src.indices))
             for fname, _v in src.sets:
                 if fname not in names:
                     raise ParseError(
@@ -616,6 +652,16 @@ def _validate(model):
                 if params.get(p) != 'bool':
                     raise ParseError('%s: Calls(ints=...) names %r, which is not a bool'
                                      ' parameter' % (m.name, p))
+
+    json_methods = {m.name for m in model.methods if m.returns == 'Json'}
+    tracked = {name for name, _reason in model.deferred_json}
+    for name, reason in model.deferred_json:
+        if name not in json_methods or not reason:
+            raise ParseError('DEFERRED_JSON: %s must name a Json method and its planned'
+                             ' typed schema' % name)
+    if json_methods - tracked:
+        raise ParseError('Json methods need typed-schema follow-ups in DEFERRED_JSON: %s'
+                         % ', '.join(sorted(json_methods - tracked)))
 
 
 if __name__ == '__main__':

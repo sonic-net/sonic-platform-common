@@ -5,9 +5,9 @@ templates.  A template that decides how a sentinel is normalised is a template
 that has to be kept in step with the two other templates that decide the same
 thing; the point of the exercise is that they cannot drift.
 
-Outputs are checked in.  `--check` re-renders and compares, which is what CI
-runs: a stub edited without regenerating fails there rather than at the next
-person to touch it.
+The Python facade is checked in. Rust sources are generated into Cargo
+`OUT_DIR` during the build. `--check` compares the checked-in Python outputs
+and checks generation in independent processes with different hash seeds.
 """
 
 import argparse
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 import warnings
 
 import jinja2
@@ -26,6 +27,7 @@ from parse_pyi import parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, os.pardir))
 TEMPLATES = os.path.join(HERE, 'templates')
+RUST_OUT_DIR = os.path.join(ROOT, 'build', 'generated')
 
 OUTPUTS = {
     'facade.py.j2': os.path.join(ROOT, 'sonic_platform_api', 'facade.py'),
@@ -57,15 +59,43 @@ IND = ' ' * 8
 
 def _py_base_call(f):
     """The call that produces the field's raw answer, before `at` slices it."""
+    if f.as_text:
+        return "_call(_get(dev, %r), as_text=True)" % f.getter
     call = 'dev'
     hops = f.getter.split('.')
     for i, hop in enumerate(hops):
         # Only the final hop is the one a vendor narrows -- the hops before it
         # walk the object tree and a TypeError there would be a real bug.
         last = i == len(hops) - 1
-        call = ('_call_narrowed(_get(%s, %r))' if (last and f.narrowed)
-                else '_call(_get(%s, %r))') % (call, hop)
+        prefix = '.'.join(hops[:i + 1])
+        if prefix in getattr(f, 'cached_prefixes', ()):
+            default = ', unsupported=%r' % f.default if last and f.preserve_none else ''
+            call = '_cached_call(_reads, %r, _get(%s, %r)%s)' % (prefix, call, hop, default)
+        elif last and f.preserve_none:
+            call = '_call_unsupported_default(_get(%s, %r), %r)' % (call, hop, f.default)
+        else:
+            call = ('_call_narrowed(_get(%s, %r))' if (last and f.narrowed)
+                    else '_call(_get(%s, %r))') % (call, hop)
     return call
+
+
+def _cache_reads(row):
+    """Share raw readings without hoisting them past per-field conditions."""
+    prefixes = {}
+    for f in row.fields:
+        f.cached_prefixes = ()
+        if not row.sequential or not f.getter or f.with_name or f.narrowed:
+            continue
+        hops = f.getter.split('.')
+        for i in range(1, len(hops) + 1):
+            prefix = '.'.join(hops[:i])
+            prefixes[prefix] = prefixes.get(prefix, 0) + 1
+    shared = {prefix for prefix, count in prefixes.items() if count > 1}
+    for f in row.fields:
+        if not f.with_name and not f.narrowed:
+            f.cached_prefixes = tuple(prefix for prefix in shared
+                                      if f.getter == prefix or f.getter.startswith(prefix + '.'))
+    row.cached_reads = bool(shared)
 
 
 def _share_calls(row):
@@ -101,7 +131,9 @@ def _share_calls(row):
     row.shared_calls = []
     for f in row.fields:
         f.shared_var = None
-        if f.is_parent or f.with_name or f.at is None or not f.getter:
+        if f.is_parent or f.with_name or not f.getter:
+            continue
+        if f.at is None and (row.guarded or row.absorbs or row.absorbable or f.read_if):
             continue
         seen.setdefault(_py_base_call(f), []).append(f)
     for call, fields in seen.items():
@@ -165,7 +197,7 @@ def _assign_col_bits(row):
 def _absent(f):
     """What a column holds when it was not read: as if the platform did not
     implement the getter."""
-    if f.unsupported_on != 'default':
+    if f.unsupported_on != 'default' or f.preserve_none:
         return 'None'
     if _is_template(f.default):
         # The same resolution the read takes when the getter answers nothing,
@@ -229,7 +261,7 @@ def _py_field_expr(f, enums=()):
     if f.at is not None:
         call = '_at(%s, %d)' % (call, f.at)
 
-    if f.base in enums or f.base == 'str':
+    if not f.as_text and (f.base in enums or f.base == 'str'):
         call = '_text(%s)' % call
 
     if f.truthy:
@@ -286,6 +318,9 @@ def _row_body(row):
         expr = f.py_expr
         if f.read_if and (f.read_if_absorbing or not absorbing):
             cond = ('row.%s' if f.read_if_truthy else 'row.%s is not None') % f.read_if
+            for column, value in f.read_if_all:
+                operator = 'is' if value is None or isinstance(value, bool) else '=='
+                cond += ' and row.%s %s %r' % (column, operator, value)
             expr = '(%s) if %s else %s' % (expr, cond, _absent(f))
         return '%srow.%s = %s' % (indent, f.name, expr)
 
@@ -324,7 +359,7 @@ def _row_body(row):
                     '%s    row.%s = %s' % (indent, f.name, _absent(f))]
         return out
 
-    lines = []
+    lines = ['%s_reads = {}' % IND] if row.cached_reads else []
     if row.skippable:
         lines.append("%sif fixed['key'] in skip:" % IND)
         lines.append('%s    cols &= %d' % (IND, row.unguarded_mask))
@@ -352,6 +387,8 @@ def _row_body(row):
             lines += row_errors(IND + '    ')
         else:
             lines += row_errors(IND)
+    if row.cached_reads:
+        lines.append('%s_reads.clear()' % IND)
     lines.append('%sreturn row' % IND)
     return '\n'.join(lines)
 
@@ -447,6 +484,11 @@ def _rust_ret_conv(rust_ret, enums, rows=()):
             return conv + '\n            Ok(out)'
         return (conv + '\n            out.ok_or_else(|| PlatformError::Backend('
                 '"missing key".to_string()))')
+    if inner == 'Number':
+        if optional:
+            return 'number_of(&v)'
+        return ('number_of(&v)?.ok_or_else(|| PlatformError::Backend('
+                '"missing number".to_string()))')
     if inner in enums:
         conv = ('let s: Option<String> = v.extract().map_err(|e| err(py, e))?;\n'
                 '            let out = s.and_then(|s| %s::from_str(&s));' % inner)
@@ -523,6 +565,12 @@ def _sweep_call(m, enums, enum_specs):
         elif t == '&DeviceKey':
             rust.append('&DeviceKey::from("arg%d")' % i)
             py.append('arg%d' % i)
+        elif t == '&[u8]':
+            rust.append('&[0, 128, 255]')
+            py.append(bytes([0, 128, 255]))
+        elif t == '&[u32]':
+            rust.append('&[2, 7]')
+            py.append([2, 7])
         elif t == 'bool':
             # `true` rather than `false`: a forwarder that dropped the
             # argument and passed the type's default would still be caught.
@@ -553,6 +601,10 @@ def _rust_param_type(py_type, enums):
     t = rust_type(py_type, enums)
     if t == 'DeviceKey':
         return '&DeviceKey'
+    if py_type == 'bytes':
+        return '&[u8]'
+    if t.startswith('Vec<'):
+        return '&[%s]' % t[len('Vec<'):-1]
     return '&str' if t == 'String' else t
 
 
@@ -564,6 +616,8 @@ def _rust_arg(name, py_type, enums):
         return '%s.as_str()' % name
     if t == 'Number':
         return 'int_or_float_arg(py, %s)' % name
+    if py_type == 'bytes':
+        return 'pyo3::types::PyBytes::new(py, %s)' % name
     return name
 
 
@@ -596,6 +650,8 @@ def _fixed_literal(src, parent_expr, key=None, raw_expr=None):
             rendered = 'str(k)'
         elif value == '@value':
             rendered = 'None if v is None else str(v)'
+        elif value == '@index':
+            rendered = 'i'
         else:
             rendered = repr(value)
         parts.append('%r: %s' % (name, rendered))
@@ -717,7 +773,15 @@ def _snapshot_body(row):
             # `{i}` counts on from its rows, the key stays this list's own.
             lines.append('%sn = len(out) - s%d' % (indent, k - 1))
             index = 'n + i'
-        if src.single:
+        if row.name == 'LeakSensorInfo':
+            leaf = '_leak_snapshot_sensors(%s)' % leaf
+        if src.indices:
+            lines.append('%sfor i in _indices(%s):' % (indent, src.indices))
+            lines.append('%s    dev = _indexed(%s, %r, i)'
+                         % (indent, owner, src.leaf_getter))
+            lines.append('%s    if dev is None:' % indent)
+            lines.append('%s        continue' % indent)
+        elif src.single:
             # At most one row: `_one` yields nothing when the platform has
             # none, rather than a row whose every column is None.
             lines.append('%sfor i, dev in enumerate(_one(%s)):' % (indent, leaf))
@@ -777,7 +841,10 @@ def _find_body(row):
             leaf = 'self._hatch.%s()' % src.provider
         else:
             leaf = '_call(_get(%s, %r))' % (owner, src.leaf_getter)
-        if src.single:
+        if src.indices:
+            lines.append('%sdev = _indexed(%s, %r, path[%d][1])'
+                         % (indent, owner, src.leaf_getter, len(via)))
+        elif src.single:
             lines.append('%sdev = %s' % (indent, leaf))
         else:
             lines.append('%sdev = _nth(%s, path[%d][1])' % (indent, leaf, len(via)))
@@ -823,6 +890,8 @@ def _answer(call, m):
     call = _at_wrap(call, m)
     if strip_optional(m.returns)[0] == 'bool':
         call = '_truthy(%s)' % call
+    if m.returns == 'Json':
+        call = '_escape_hatch.json_dumps(%s)' % call
     return call
 
 
@@ -869,7 +938,7 @@ def _action_body(m, model):
         # pass_key: the base class takes the device's own name as its first
         # argument as well.  The locator is a key now, so the name is the
         # device's, asked of the device the key led to.
-        args = ', '.join((["_text(_call(_get(dev, 'get_name')))"] if m.pass_key else [])
+        args = ', '.join((["name"] if m.pass_key else [])
                          + [passed(p) for p, _t in m.params[1:]])
     else:
         args = ', '.join(passed(p) for p, _t in m.params)
@@ -880,6 +949,9 @@ def _action_body(m, model):
         lines = []
         for hop in reach:
             lines.append('%starget = _call(_get(%s, %r))' % (IND, target, hop))
+            if m.returns == 'Json' or strip_optional(m.returns)[1]:
+                lines.append('%sif target is None:' % IND)
+                lines.append('%s    return %s' % (IND, _answer('None', m)))
             target = 'target'
         lines.append('%sfn = _get(%s, %r)' % (IND, target, method))
         lines.append('%sif fn is None:' % IND)
@@ -898,19 +970,49 @@ def _action_body(m, model):
 
     row = model.row(m.row)
     key = m.params[0][0]
-    head = ('%sdev = self._find_%s(%s)\n'
-            '%sfn = _get(dev, %r)\n'
-            '%sif fn is None:\n'
-            '%s    raise NotImplementedError(%r)\n'
-            % (IND, row.snake, key, IND, method, IND, IND,
-               '%s is not implemented' % m.calls))
+    head = '%sdev = self._find_%s(%s)\n' % (IND, row.snake, key)
+    indent = IND
+    if row.serialized:
+        head += '%swith self._hatch.device_lock(dev):\n' % indent
+        indent += '    '
+    if m.pass_key:
+        head += '%sname = _text(_call(_get(dev, \'get_name\')))\n' % indent
+        head += '%sif name is None:\n' % indent
+        if strip_optional(m.returns)[1]:
+            head += '%s    return None\n' % indent
+        else:
+            head += '%s    raise NotImplementedError(%r)\n' % (indent, 'Device name is unavailable')
+    for hop in reach:
+        head += '%sdev = _call(_get(dev, %r))\n' % (indent, hop)
+        if m.returns == 'Json' or strip_optional(m.returns)[1]:
+            head += '%sif dev is None:\n%s    return %s\n' % (
+                indent, indent, _answer('None', m))
+    head += ('%sfn = _get(dev, %r)\n'
+             '%sif fn is None:\n'
+             '%s    raise NotImplementedError(%r)\n'
+             % (indent, method, indent, indent,
+                '%s is not implemented' % m.calls))
     built = _row_from_one_call(m, model)
     if built is not None:
         return ('%s%sanswer = fn(%s)\n%sreturn %s(%s)'
-                % (head, IND, args, IND, built.name,
+                % (head, indent, args, indent, built.name,
                    ', '.join('%s=_at(answer, %d)' % (f.name, f.at)
                              for f in built.fields)))
-    return head + '%sreturn %s' % (IND, _answer('fn(%s)' % args, m))
+    return head + '%sreturn %s' % (indent, _answer('fn(%s)' % args, m))
+
+
+def _escape_body(m, model):
+    head, args, indent = '', [p for p, _t in m.params], IND
+    if m.on_row and m.params and m.params[0][1] == 'DeviceKey':
+        row = model.row(m.on_row)
+        head = '%sdev = self._find_%s(%s)\n' % (indent, row.snake, args[0])
+        args[0] = 'dev'
+        if row.serialized:
+            head += '%swith self._hatch.device_lock(dev):\n' % indent
+            indent += '    '
+    if m.columns or m.detail_columns:
+        args = ['self'] + args + [str(m.column_mask), str(m.detail_column_mask)]
+    return head + '%sreturn self._hatch.%s(%s)' % (indent, m.name, ', '.join(args))
 
 
 def _action_doc(m):
@@ -1162,10 +1264,43 @@ def check_contract(model, base_dir=os.path.join(ROOT, 'sonic_platform_base'),
     return bad
 
 
+def _validate_leak_snapshot(model):
+    """Keep both snapshot generators tied to the declared leak contract.
+
+    The two-pass wrapper depends on this row's collection and raw getters.
+    Reject schema drift before rendering instead of silently losing the cache.
+    """
+    row = model.row('LeakSensorInfo')
+    if row is None:
+        raise ValueError('leak snapshot: required row LeakSensorInfo is missing')
+    getters = {
+        'name': 'get_name', 'is_ok': 'is_leak_sensor_ok', 'is_leak': 'is_leak',
+        'severity': 'get_leak_severity', 'is_test': 'is_test_leak',
+        'profile_type': 'get_leak_profile.get_type',
+        'profile_max_minor_duration_sec': 'get_leak_profile.get_leak_max_minor_duration_sec',
+    }
+    fields = {field.name: field.from_ for field in row.fields}
+    for name, getter in getters.items():
+        expected = 'LeakageSensorBase.' + getter
+        if fields.get(name) != expected:
+            raise ValueError('leak snapshot: LeakSensorInfo.%s must read %s'
+                             % (name, expected))
+    if (len(row.sources) != 1
+            or row.sources[0].from_ != 'LiquidCoolingBase.get_all_leak_sensors'
+            or row.sources[0].via != (('ChassisBase.get_liquid_cooling', True),)
+            or row.sources[0].single):
+        raise ValueError('leak snapshot: LeakSensorInfo must collect '
+                         'LiquidCoolingBase.get_all_leak_sensors through '
+                         'ChassisBase.get_liquid_cooling')
+
+
 def build(model):
+    _validate_leak_snapshot(model)
     # Rows an action addresses by key need a lookup; the rest do not, and
     # emitting one anyway would be dead code in a generated file.
-    addressed = {m.row for m in model.methods if m.kind == 'action' and m.row}
+    addressed = {m.row for m in model.methods if m.row and m.kind == 'action'} | {
+        m.on_row for m in model.methods if m.kind == 'escape' and m.on_row
+        and m.params and m.params[0][1] == 'DeviceKey'}
     enums = model.enum_names
     row_names = {r.name for r in model.rows}
     snapshots = {m.row: m for m in model.methods if m.kind == 'snapshot'}
@@ -1176,6 +1311,8 @@ def build(model):
         row.guarded = bool(snap and snap.per_row_errors)
         row.absorbs = bool(snap and snap.absorbs)
         row.absorbable = bool(snap and snap.absorbable)
+        row.walk_params = list(dict.fromkeys(src.indices for src in row.sources
+                                             if src.indices))
         row.sequential = (row.guarded or row.absorbs or row.absorbable
                           or any(f.read_if for f in row.fields))
         row.col_count = 0
@@ -1189,6 +1326,7 @@ def build(model):
         # What a skipped row still reads: its unguarded columns.
         row.unguarded_mask = sum(1 << f.col_bit for f in row.fields
                                  if f.unguarded and f.col_bit is not None)
+        _cache_reads(row)
         _share_calls(row)
         for f in row.fields:
             f.py_expr = _py_field_expr(f, enums)
@@ -1215,10 +1353,25 @@ def build(model):
             f.rust_ty in enums for f in row.fields)
         row.new_params = [f for f in row.fields if f.rust_ty in enums]
     for m in model.methods:
+        if m.columns or m.detail_columns:
+            if m.name != 'get_psu_fans':
+                raise ValueError('%s: escape projections are only supported for get_psu_fans'
+                                 % m.name)
+            row_name = m.returns.removeprefix('list[').removesuffix(']')
+            row = model.row(row_name)
+            if row is None or not row.projected:
+                raise ValueError('%s: escape projections require a projected row' % m.name)
+            bits = {f.name: f.col_bit for f in row.fields if f.col_bit is not None}
+            if any(name not in bits for name in m.columns + m.detail_columns):
+                raise ValueError('%s: unknown escape projection column' % m.name)
+            m.column_mask = sum(1 << bits[name] for name in m.columns)
+            m.detail_column_mask = sum(1 << bits[name] for name in m.detail_columns)
         if m.kind == 'action':
             m.body = _action_body(m, model)
             if not m.doc:
                 m.doc = _action_doc(m)
+        elif m.kind == 'escape':
+            m.body = _escape_body(m, model)
         m.rust_name = m.name
         if m.kind == 'snapshot':
             m.rust_ret = m.row if m.singleton else 'Vec<%s>' % m.row
@@ -1249,11 +1402,17 @@ def build(model):
         # What a default body discards, so that rustc does not call it unused.
         m.rust_unused = '(%s,)' % ', '.join(fwd) if fwd else '()'
         # What the bridge hands the facade for the snapshot's own parameters.
-        m.py_snapshot_args = '(%s,)' % ', '.join(
+        py_args = [_rust_arg(p, t, enums) for p, t in m.params] + [
             {'cols': 'cols.bits()',
              'skip': 'skip.iter().map(DeviceKey::as_str).collect::<Vec<_>>()',
              'absorb': 'absorb'}[n]
-            for n, _t in own)
+            for n, _t in own]
+        m.py_snapshot_args = '(%s,)' % ', '.join(py_args) if py_args else '()'
+        m.py_walk_args = ', '.join(
+            [p for p, _t in m.params]
+            + (['cols'] if m.projected else [])
+            + (['frozenset(skip or ())'] if m.skippable else [])
+            + (['bool(absorb)'] if m.absorbable else []))
         m.rust_sweep_args, call = _sweep_call(m, enums, model.enums)
         # A Rust string literal, not jinja's `tojson`: that one escapes the
         # quote in a Python repr as `\u0027`, which Rust does not spell that
@@ -1334,7 +1493,7 @@ def _fence_indented(lines):
     return out
 
 
-def render(model):
+def render(model, outputs=None):
     # The output is Rust and Python source, not HTML: autoescaping would turn
     # every `<`, `>` and `&` in a type or a doc comment into an entity.
     # nosemgrep: python.flask.security.xss.audit.direct-use-of-jinja2.direct-use-of-jinja2
@@ -1348,7 +1507,7 @@ def render(model):
     env.filters['camel'] = lambda n: ''.join(p.title() for p in n.split('_'))
     env.filters['snake'] = _snake_of
     out = {}
-    for tpl, path in OUTPUTS.items():
+    for tpl, path in (OUTPUTS if outputs is None else outputs).items():
         text = env.get_template(tpl).render(model=model)
         # Trailing whitespace once, here, rather than in three templates.  A
         # blank line inside a doc comment is the usual source, and rustfmt and
@@ -1358,13 +1517,32 @@ def render(model):
     return out
 
 
+def render_in_subprocess(seed):
+    """Parse and render again in an interpreter with an independent hash seed."""
+    command = (
+        'import json, sys; import generate; '
+        'generate.OUTPUTS = json.loads(sys.argv[1]); '
+        'model = generate.build(generate.parse()); '
+        'print(json.dumps(generate.render(model), sort_keys=True))'
+    )
+    environment = dict(os.environ, PYTHONHASHSEED=str(seed), PYTHONDONTWRITEBYTECODE='1')
+    result = subprocess.run(
+        [sys.executable, '-c', command, json.dumps(OUTPUTS)], cwd=HERE,
+        env=environment, text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--check', action='store_true',
-                    help='fail if a checked-in output is stale')
+                    help='check committed Python outputs and deterministic Rust generation')
     args = ap.parse_args()
 
-    model = build(parse())
+    try:
+        model = build(parse())
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
     problems = (['arity: %s' % p for p in check_arity(model)]
                 + ['contract: %s' % p for p in check_contract(model)])
     if problems:
@@ -1372,10 +1550,25 @@ def main():
             print(p, file=sys.stderr)
         return 1
     rendered = render(model)
+    if args.check:
+        try:
+            independent = [render_in_subprocess(seed) for seed in (0, 1)]
+        except subprocess.CalledProcessError as error:
+            print('platform API generation subprocess failed: ' + error.stderr,
+                  file=sys.stderr)
+            return 1
+        if any(rendered != output for output in independent):
+            print('platform API generation is not deterministic', file=sys.stderr)
+            return 1
 
     stale = []
     for path, text in sorted(rendered.items()):
         rel = os.path.relpath(path, ROOT)
+        if path.endswith('.rs'):
+            if args.check:
+                continue
+            path = os.path.join(RUST_OUT_DIR, rel)
+            rel = os.path.relpath(path, ROOT)
         if args.check:
             current = open(path).read() if os.path.exists(path) else None
             if current != text:
@@ -1391,7 +1584,7 @@ def main():
             print('stale, re-run generator/generate.py: %s' % ', '.join(stale),
                   file=sys.stderr)
             return 1
-        print('generated files up to date')
+        print('checked-in Python outputs up to date; Rust generation is deterministic')
     return 0
 
 

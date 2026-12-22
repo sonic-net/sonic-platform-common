@@ -46,6 +46,8 @@ class From:
 
     path: str
     at: Optional[int] = ...
+    # Publish a direct getter with str(value), as Python chassisd does.
+    as_text: bool = ...
 
 @dataclass(frozen=True)
 class Parent:
@@ -231,11 +233,16 @@ class ReadIf:
     and the absorbing read another's.  psud reads a PSU's fans gated on the
     PSU's presence, never the fan's (psud:945-950), and does not ask for the
     fan's presence at all.
+
+    `all_of` requires additional literal equalities on earlier columns.
+    A leak profile is read only for a healthy, leaking MINOR sensor; a dry
+    or CRITICAL sensor must not call an unrelated profile getter.
     """
 
     column: str
     truthy: bool = ...
     when_absorbing: bool = ...
+    all_of: tuple[tuple[str, object], ...] = ...
 
 @dataclass(frozen=True)
 class Secret:
@@ -278,6 +285,11 @@ class FlattenSource:
     from_
         The base-class method yielding the leaf devices, e.g.
         `"PsuBase.get_all_thermals"`.
+    indices
+        A snapshot parameter of type `list[Index]`. Instead of enumerating a
+        list, call `from_` with each physical index supplied by the caller.
+        Missing devices are skipped; keys retain the physical index, not the
+        position among returned rows. The same indexed getter resolves keys.
     mapping
         Instead of `from_`, when the base class answers a mapping rather than
         a list of devices.  `get_system_eeprom_info()` is `{tlv_code: value}`
@@ -359,10 +371,12 @@ class FlattenSource:
         the parent answered before any fallback, 'N/A' when it answered
         nothing -- thermalctld's `str(try_get(parent.get_name))`, which is a
         drawer fan's `drawer_name` (thermalctld:450).  `"@key"` and `"@value"`
-        are the two halves of a `mapping=` entry.
+        are the two halves of a `mapping=` entry. `"@index"` is the physical
+        index of an `indices=` source.
     """
 
     from_: str = ...
+    indices: Optional[str] = ...
     mapping: Optional[str] = ...
     provider: Optional[str] = ...
     via: tuple[Union[str, Via], ...] = ...
@@ -386,9 +400,14 @@ class Flatten:
     in places, and a native implementation is tested against this one row for
     row.  Within one source the order is the platform's; across sources it is
     the order they are declared in, whole source after whole source.
+
+    `serialized` holds a per-device lock around addressed calls, including
+    intermediate getters and escape hatches. It does not lock inventory or
+    a blocking change-event wait.
     """
 
     sources: tuple[FlattenSource, ...]
+    serialized: bool = ...
 
 # --------------------------------------------------------------------------
 # Method-level
@@ -422,10 +441,17 @@ class Unsupported:
 
     on: Literal["none", "default"] = ...
     default: object = ...
+    # Preserve a vendor's None reading while defaulting only absent or
+    # NotImplemented getters. Used by power-budget values: unknown is not zero.
+    preserve_none: bool = False
 
 @dataclass(frozen=True)
 class On:
     """The row an action addresses, when its first parameter is a row's key.
+
+    With EscapeHatch, the generated facade resolves that key and passes the
+    device to the hand-written body instead. Key validation and traversal stay
+    identical to generated actions; no Python object crosses to the caller.
 
     `set_fan_led("fan_drawers[0]/fans[2]", "amber")` has to reach the device
     that row was read from, which means following the getters of the source
@@ -468,7 +494,8 @@ class Calls:
     raises `NotImplementedError`, which a Rust caller sees as
     `PlatformError::NotSupported`; anything the method raises is passed on as
     it is; and what it answers is the action's answer.  A key that leads to
-    no device raises `DeviceNotFound`.
+    no device raises `DeviceNotFound`. An intermediate getter answering None
+    short-circuits an optional result to None, or a Json result to JSON null.
     """
 
     path: str
@@ -563,6 +590,11 @@ class EscapeHatch:
 
     reason: str
     reaches: tuple[str, ...] = ...
+    # Optional named projections passed to the hand-written implementation
+    # together with its owning facade, and rendered into the Rust fallback.
+    # Projection metadata is currently supported only for get_psu_fans.
+    columns: tuple[str, ...] = ...
+    detail_columns: tuple[str, ...] = ...
 
 @dataclass(frozen=True)
 class Rust:

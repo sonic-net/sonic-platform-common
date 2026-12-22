@@ -34,6 +34,13 @@ DEFERRED = (
 {%- endfor %}
 )
 
+# Implemented Json results whose schemas still need typed declarations.
+DEFERRED_JSON = (
+{%- for method, schema in model.deferred_json %}
+    ({{ method | tojson }}, {{ schema | tojson }}),
+{%- endfor %}
+)
+
 {% for e in model.enums %}
 {{ e.name }} = Literal[{% for v in e.values %}{{ v | tojson }}{{ ', ' if not loop.last }}{% endfor %}]
 {%- endfor %}
@@ -49,13 +56,13 @@ class DeviceNotFound(KeyError):
     """
 
 
-def _call(fn, default=None):
+def _call(fn, default=None, as_text=False):
     """Invoke a base-class getter, or say it is not there.
 
-    Three ways a platform declines to answer, collapsed into one: the method
-    is absent, it raises `NotImplementedError`, or it returns None.  A fourth
-    -- `return NotImplementedError`, which five base-class methods write and
-    which hands back a truthy class object -- is caught here too.
+    A missing getter, a raised `NotImplementedError`, or a returned None
+    yields the default. With `as_text=True`, return Python's `str()` of every
+    other answer, including a returned `NotImplementedError` class. In the
+    ordinary mode that class also yields the default.
     """
     if fn is None:
         return default
@@ -63,6 +70,8 @@ def _call(fn, default=None):
         r = fn()
     except NotImplementedError:
         return default
+    if as_text and r is not None:
+        return str(r)
     if r is None or r is NotImplementedError:
         return default
     return r
@@ -70,6 +79,33 @@ def _call(fn, default=None):
 
 def _get(obj, name):
     return getattr(obj, name, None)
+
+
+def _call_unsupported_default(fn, default):
+    """Default only an unsupported getter; None remains an unknown reading."""
+    if fn is None:
+        return default
+    try:
+        value = fn()
+    except NotImplementedError:
+        return default
+    return default if value is NotImplementedError else value
+
+
+_UNSUPPORTED = object()
+
+
+def _cached_call(reads, key, fn, unsupported=None):
+    """Read once per row, preserving unsupported separately from explicit None."""
+    if key not in reads:
+        try:
+            reads[key] = (True, _call_unsupported_default(fn, _UNSUPPORTED))
+        except Exception as error:
+            reads[key] = (False, error)
+    succeeded, value = reads[key]
+    if not succeeded:
+        raise value
+    return unsupported if value is _UNSUPPORTED else value
 
 
 def _iter(seq):
@@ -153,6 +189,19 @@ def _nth(seq, pos):
     """The device at `pos` in a collection, or None past its end."""
     items = list(_iter(seq))
     return items[pos] if pos < len(items) else None
+
+
+def _indices(values):
+    """Physical port indices, never negative list positions or booleans."""
+    for index in values:
+        if type(index) is not int or not 0 <= index <= 0xffffffff:
+            raise ValueError('physical port index must be a non-negative u32')
+        yield index
+
+
+def _indexed(obj, getter, index):
+    fn = _get(obj, getter)
+    return _call(None if fn is None else lambda: fn(index))
 
 
 def _fmt(v, template, parent, i, **fixed):
@@ -249,6 +298,36 @@ def _call_narrowed(fn):
         return _call(fn)
     except TypeError:
         return None
+
+
+
+class _LeakSensorSnapshot(object):
+    """One cycle's readings, cached before aggregate classification."""
+    def __init__(self, sensor):
+        self._sensor = sensor
+        self._readings = {}
+        for method in ('get_name', 'is_leak_sensor_ok', 'is_leak', 'get_leak_severity'):
+            self._readings[method] = _call(_get(sensor, method))
+        self._readings['is_test_leak'] = bool(
+            self._readings['is_leak_sensor_ok'] and self._readings['is_leak']
+            and _call(_get(sensor, 'is_test_leak')) is True)
+        self._include_profile = True
+    def __getattr__(self, name):
+        if name in self._readings:
+            return lambda: self._readings[name]
+        return getattr(self._sensor, name, None)
+    def get_leak_profile(self):
+        if not self._include_profile:
+            return None
+        return _call(_get(self._sensor, 'get_leak_profile'))
+
+def _leak_snapshot_sensors(sensors):
+    readings = [_LeakSensorSnapshot(sensor) for sensor in _iter(sensors)]
+    physical = any(sensor.is_leak_sensor_ok() and sensor.is_leak()
+                   and not sensor.is_test_leak() for sensor in readings)
+    for sensor in readings:
+        sensor._include_profile = not (physical and sensor.is_test_leak())
+    return readings
 
 
 def _truthy(v):
@@ -383,10 +462,12 @@ class PlatformApi(object):
 {%- if row.sequential %}
 {{ row.row_body }}
 {%- else %}
-{%- for var, call, mask in row.shared_calls %}
+{%- if row.shared_calls %}
         # One call, sliced by every column that wants a piece of it: the
         # platform need not answer the same thing twice, and some of these
         # getters block and log.  See `_share_calls`.
+{%- endif %}
+{%- for var, call, mask in row.shared_calls %}
 {%- if mask is not none %}
         {{ var }} = {{ call }} if cols & {{ mask }} else None
 {%- else %}
@@ -400,7 +481,7 @@ class PlatformApi(object):
         )
 {%- endif %}
 
-    def _walk_{{ row.snake }}(self{% if row.projected %}, cols{% endif %}{% if row.skippable %}, skip{% endif %}{% if row.absorbable %}, absorb{% endif %}):
+    def _walk_{{ row.snake }}(self{% for p in row.walk_params %}, {{ p }}{% endfor %}{% if row.projected %}, cols{% endif %}{% if row.skippable %}, skip{% endif %}{% if row.absorbable %}, absorb{% endif %}):
         """Every {{ row.name }}, in declared order.
 
         Each row carries its key, the path this walk took to the device; an
@@ -422,7 +503,7 @@ class PlatformApi(object):
 {% endfor %}
 {%- for m in model.methods %}
 {%- if m.kind == 'snapshot' %}
-    def {{ m.name }}(self{% if m.projected %}, cols={{ model.row(m.row).all_cols }}{% endif %}{% if m.skippable %}, skip=(){% endif %}{% if m.absorbable %}, absorb=False{% endif %}):
+    def {{ m.name }}(self{% for p, _t in m.params %}, {{ p }}{% endfor %}{% if m.projected %}, cols={{ model.row(m.row).all_cols }}{% endif %}{% if m.skippable %}, skip=(){% endif %}{% if m.absorbable %}, absorb=False{% endif %}):
         """{{ (m.doc or 'Every %s, in declared order.' % m.row) | replace('\n', '\n        ') }}
 {%- if m.projected %}
 
@@ -453,15 +534,7 @@ class PlatformApi(object):
         absent, and the rest of the row is read (`Snapshot(absorbs=True)`).
 {%- endif %}
         """
-{%- if m.singleton %}
-        return self._walk_{{ model.row(m.row).snake }}({% if m.projected %}cols{% endif %})[0]
-{%- elif m.skippable %}
-        return self._walk_{{ model.row(m.row).snake }}(cols, frozenset(skip or ()))
-{%- elif m.absorbable %}
-        return self._walk_{{ model.row(m.row).snake }}({% if m.projected %}cols, {% endif %}bool(absorb))
-{%- else %}
-        return self._walk_{{ model.row(m.row).snake }}({% if m.projected %}cols{% endif %})
-{%- endif %}
+        return self._walk_{{ model.row(m.row).snake }}({{ m.py_walk_args }}){% if m.singleton %}[0]{% endif %}
 {% elif m.kind == 'action' %}
     def {{ m.name }}(self{% for p, _t in m.params %}, {{ p }}{% endfor %}):
         """{{ m.doc | replace('\n', '\n        ') }}"""
@@ -469,6 +542,6 @@ class PlatformApi(object):
 {% elif m.kind == 'escape' %}
     def {{ m.name }}(self{% for p, _t in m.params %}, {{ p }}{% endfor %}):
         """Hand-written: {{ m.escape_reason | replace('\n', ' ') }}"""
-        return self._hatch.{{ m.name }}({% for p, _t in m.params %}{{ p }}{{ ', ' if not loop.last }}{% endfor %})
+{{ m.body }}
 {% endif %}
 {%- endfor %}

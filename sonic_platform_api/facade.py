@@ -29,12 +29,12 @@ OMITTED = (
     ("ChassisBase.get_num_psus", "len(get_psus())"),
     ("ChassisBase.get_num_pdbs", "len(get_psus()) filtered on kind"),
     ("ChassisBase.get_num_thermals", "len(get_thermals())"),
-    ("ChassisBase.get_num_sfps", "len(get_sfps())"),
+    ("ChassisBase.get_num_sfps", "the caller supplies physical indices from port_config"),
     ("ModuleBase.get_num_components", "len(get_components()) filtered on parent"),
     ("ModuleBase.get_num_fans", "len(get_fans()) filtered on parent"),
     ("ModuleBase.get_num_psus", "len(get_psus()) filtered on parent"),
     ("ModuleBase.get_num_thermals", "len(get_thermals()) filtered on parent"),
-    ("ModuleBase.get_num_sfps", "len(get_sfps()) filtered on parent"),
+    ("ModuleBase.get_num_sfps", "the caller supplies physical indices from port_config"),
     ("PsuBase.get_num_fans", "len(get_fans()) filtered on parent"),
     ("PsuBase.get_num_thermals", "len(get_thermals()) filtered on parent"),
     ("FanDrawerBase.get_num_fans", "len(get_fans()) filtered on parent"),
@@ -46,8 +46,6 @@ OMITTED = (
     ("ChassisBase.get_psu", "rows are addressed by key"),
     ("ChassisBase.get_pdb", "rows are addressed by key"),
     ("ChassisBase.get_thermal", "rows are addressed by key"),
-    ("ChassisBase.get_sfp", "rows are addressed by key"),
-    ("ChassisBase.get_cpo", "rows are addressed by key"),
     ("ModuleBase.get_component", "rows are addressed by key"),
     ("ModuleBase.get_fan", "rows are addressed by key"),
     ("ModuleBase.get_psu", "rows are addressed by key"),
@@ -58,6 +56,8 @@ OMITTED = (
     ("FanDrawerBase.get_fan", "rows are addressed by key"),
     ("SfpBase.get_thermal", "rows are addressed by key"),
     ("ChassisBase.get_all_fans", "already reached through drawer, module or PSU"),
+    ("ChassisBase.get_all_sfps", "filtered list positions are not physical port indices"),
+    ("ModuleBase.get_all_sfps", "the caller supplies physical indices to get_sfps"),
     ("LiquidCoolingBase.get_leak_sensor_status", "duplicate of get_all_leak_sensors"),
     ("SensorFs.get_name", "SensorInfo column, read through SensorBase"),
     ("SensorFs.get_value", "SensorInfo column"),
@@ -90,27 +90,17 @@ OMITTED = (
 
 # What a consumer reaches that a later phase declares, and why not yet.
 DEFERRED = (
-    ("ChassisBase.get_all_sfps", "transceivers: the sonic_xcvr phase"),
-    ("ModuleBase.get_all_sfps", "transceivers: the sonic_xcvr phase"),
+    ("ChassisBase.get_cpo", "the CPO phase: co-packaged optics ports are not yet covered"),
     ("ChassisBase.get_port_or_cage_type", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_error_description", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_lpmode", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_num_thermals", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_power_override", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_reset_status", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_rx_los", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_rx_power", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_transceiver_info", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_transceiver_threshold_info", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_bias", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_disable", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_disable_channel", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_fault", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.get_tx_power", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.get_xcvr_api", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.remove_xcvr_api", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.reset", "transceivers: the sonic_xcvr phase"),
-    ("SfpBase.set_lpmode", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.set_power", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.set_power_override", "transceivers: the sonic_xcvr phase"),
     ("SfpBase.tx_disable", "transceivers: the sonic_xcvr phase"),
@@ -122,6 +112,26 @@ DEFERRED = (
     ("SsdUtil.get_vendor_output", "the CLI phase: only ssdutil --vendor reaches it"),
     ("EmmcUtil.get_vendor_output", "the CLI phase: only ssdutil --vendor reaches it"),
     ("UsbUtil.get_vendor_output", "the CLI phase: only ssdutil --vendor reaches it"),
+)
+
+# Implemented Json results whose schemas still need typed declarations.
+DEFERRED_JSON = (
+    ("sfp_get_transceiver_info", "typed module identity and vendor extensions"),
+    ("sfp_get_transceiver_info_firmware_versions", "typed firmware versions"),
+    ("sfp_get_transceiver_status", "typed module and lane status"),
+    ("sfp_get_transceiver_status_flags", "typed module and lane flags"),
+    ("sfp_get_transceiver_dom_real_value", "typed DOM readings with units"),
+    ("sfp_get_transceiver_dom_flags", "typed DOM alarm and warning flags"),
+    ("sfp_get_transceiver_threshold_info", "typed thresholds with units"),
+    ("sfp_get_transceiver_pm", "typed legacy performance monitoring"),
+    ("sfp_get_transceiver_vdm_real_value_basic", "typed VDM readings with units"),
+    ("sfp_get_transceiver_vdm_real_value_statistic", "typed VDM statistics"),
+    ("sfp_get_transceiver_vdm_flags", "typed VDM alarm and warning flags"),
+    ("sfp_get_transceiver_vdm_thresholds", "typed VDM thresholds with units"),
+    ("sfp_get_application_advertisement", "typed CMIS applications"),
+    ("sfp_get_datapath_state", "typed per-lane datapath states"),
+    ("sfp_get_config_datapath_hostlane_status", "typed per-lane configuration status"),
+    ("sfp_get_dpinit_pending", "typed per-lane initialization status"),
 )
 
 
@@ -147,13 +157,13 @@ class DeviceNotFound(KeyError):
     """
 
 
-def _call(fn, default=None):
+def _call(fn, default=None, as_text=False):
     """Invoke a base-class getter, or say it is not there.
 
-    Three ways a platform declines to answer, collapsed into one: the method
-    is absent, it raises `NotImplementedError`, or it returns None.  A fourth
-    -- `return NotImplementedError`, which five base-class methods write and
-    which hands back a truthy class object -- is caught here too.
+    A missing getter, a raised `NotImplementedError`, or a returned None
+    yields the default. With `as_text=True`, return Python's `str()` of every
+    other answer, including a returned `NotImplementedError` class. In the
+    ordinary mode that class also yields the default.
     """
     if fn is None:
         return default
@@ -161,6 +171,8 @@ def _call(fn, default=None):
         r = fn()
     except NotImplementedError:
         return default
+    if as_text and r is not None:
+        return str(r)
     if r is None or r is NotImplementedError:
         return default
     return r
@@ -168,6 +180,33 @@ def _call(fn, default=None):
 
 def _get(obj, name):
     return getattr(obj, name, None)
+
+
+def _call_unsupported_default(fn, default):
+    """Default only an unsupported getter; None remains an unknown reading."""
+    if fn is None:
+        return default
+    try:
+        value = fn()
+    except NotImplementedError:
+        return default
+    return default if value is NotImplementedError else value
+
+
+_UNSUPPORTED = object()
+
+
+def _cached_call(reads, key, fn, unsupported=None):
+    """Read once per row, preserving unsupported separately from explicit None."""
+    if key not in reads:
+        try:
+            reads[key] = (True, _call_unsupported_default(fn, _UNSUPPORTED))
+        except Exception as error:
+            reads[key] = (False, error)
+    succeeded, value = reads[key]
+    if not succeeded:
+        raise value
+    return unsupported if value is _UNSUPPORTED else value
 
 
 def _iter(seq):
@@ -251,6 +290,19 @@ def _nth(seq, pos):
     """The device at `pos` in a collection, or None past its end."""
     items = list(_iter(seq))
     return items[pos] if pos < len(items) else None
+
+
+def _indices(values):
+    """Physical port indices, never negative list positions or booleans."""
+    for index in values:
+        if type(index) is not int or not 0 <= index <= 0xffffffff:
+            raise ValueError('physical port index must be a non-negative u32')
+        yield index
+
+
+def _indexed(obj, getter, index):
+    fn = _get(obj, getter)
+    return _call(None if fn is None else lambda: fn(index))
 
 
 def _fmt(v, template, parent, i, **fixed):
@@ -347,6 +399,36 @@ def _call_narrowed(fn):
         return _call(fn)
     except TypeError:
         return None
+
+
+
+class _LeakSensorSnapshot(object):
+    """One cycle's readings, cached before aggregate classification."""
+    def __init__(self, sensor):
+        self._sensor = sensor
+        self._readings = {}
+        for method in ('get_name', 'is_leak_sensor_ok', 'is_leak', 'get_leak_severity'):
+            self._readings[method] = _call(_get(sensor, method))
+        self._readings['is_test_leak'] = bool(
+            self._readings['is_leak_sensor_ok'] and self._readings['is_leak']
+            and _call(_get(sensor, 'is_test_leak')) is True)
+        self._include_profile = True
+    def __getattr__(self, name):
+        if name in self._readings:
+            return lambda: self._readings[name]
+        return getattr(self._sensor, name, None)
+    def get_leak_profile(self):
+        if not self._include_profile:
+            return None
+        return _call(_get(self._sensor, 'get_leak_profile'))
+
+def _leak_snapshot_sensors(sensors):
+    readings = [_LeakSensorSnapshot(sensor) for sensor in _iter(sensors)]
+    physical = any(sensor.is_leak_sensor_ok() and sensor.is_leak()
+                   and not sensor.is_test_leak() for sensor in readings)
+    for sensor in readings:
+        sensor._include_profile = not (physical and sensor.is_test_leak())
+    return readings
 
 
 def _truthy(v):
@@ -475,7 +557,7 @@ class FanInfo(object):
 class FanDrawerInfo(object):
     """One fan drawer: the field-replaceable unit a chassis fan sits in."""
 
-    __slots__ = ('name', 'key', 'position_in_parent', 'presence', 'status', 'is_replaceable', 'model', 'serial', 'status_led', 'maximum_consumed_power', )
+    __slots__ = ('name', 'key', 'position_in_parent', 'presence', 'status', 'is_replaceable', 'model', 'serial', 'status_led', 'maximum_consumed_power', 'name_text', 'error', 'error_repr', 'error_column', )
 
     def __init__(self, **fields):
         """Keyword-only, and uniform across every row.
@@ -504,7 +586,7 @@ class PsuInfo(object):
     """A PSU or a PDB.  `PdbBase` extends `PsuBase` and psud publishes both
     into the same table, so they are one row type with a `kind`."""
 
-    __slots__ = ('name', 'kind', 'key', 'position_in_parent', 'presence', 'is_replaceable', 'model', 'serial', 'revision', 'power_good', 'status_led', 'voltage', 'current', 'power', 'input_voltage', 'input_current', 'input_power', 'temperature', 'temperature_high_threshold', 'voltage_high_threshold', 'voltage_low_threshold', 'maximum_supplied_power', 'power_warning_suppress_threshold', 'power_critical_threshold', )
+    __slots__ = ('name', 'kind', 'key', 'position_in_parent', 'presence', 'is_replaceable', 'model', 'serial', 'revision', 'power_good', 'status_led', 'voltage', 'current', 'power', 'input_voltage', 'input_current', 'input_power', 'temperature', 'temperature_high_threshold', 'voltage_high_threshold', 'voltage_low_threshold', 'maximum_supplied_power', 'maximum_supplied_power_for_budget', 'power_warning_suppress_threshold', 'power_critical_threshold', )
 
     def __init__(self, **fields):
         """Keyword-only, and uniform across every row.
@@ -560,7 +642,7 @@ class ChassisInfo(object):
 class ModuleInfo(object):
     """One line card, fabric card, supervisor or DPU."""
 
-    __slots__ = ('name', 'parent_name', 'key', 'parent_key', 'position_in_parent', 'presence', 'status', 'is_replaceable', 'model', 'serial', 'description', 'slot', 'type', 'oper_status', 'base_mac', 'dpu_id', 'maximum_consumed_power', 'midplane_ip', 'is_midplane_reachable', 'state_transition', )
+    __slots__ = ('name', 'parent_name', 'key', 'parent_key', 'position_in_parent', 'presence', 'status', 'is_replaceable', 'model', 'serial', 'description', 'slot', 'type', 'oper_status', 'base_mac', 'dpu_id', 'maximum_consumed_power', 'midplane_ip', 'is_midplane_reachable', 'state_transition', 'name_text', 'presence_text', 'replaceable_text', 'slot_text', 'oper_status_text', 'shutdown_allowed', )
 
     def __init__(self, **fields):
         """Keyword-only, and uniform across every row.
@@ -679,7 +761,7 @@ class LeakProfile(object):
 class LeakSensorInfo(object):
     """One liquid-cooling leak sensor."""
 
-    __slots__ = ('name', 'parent_name', 'sensor_type', 'location', 'is_leak', 'is_ok', 'severity', 'profile_type', 'profile_max_minor_duration_sec', )
+    __slots__ = ('name', 'parent_name', 'sensor_type', 'location', 'is_leak', 'is_ok', 'severity', 'profile_type', 'profile_max_minor_duration_sec', 'is_test', )
 
     def __init__(self, **fields):
         """Keyword-only, and uniform across every row.
@@ -728,6 +810,40 @@ class WatchdogInfo(object):
 
     def __eq__(self, other):
         if not isinstance(other, WatchdogInfo):
+            return NotImplemented
+        return all(getattr(self, k) == getattr(other, k) for k in self.__slots__)
+
+
+class SfpInfo(object):
+    """A chassis transceiver slot, including empty cages.
+
+    Inventory does not read EEPROM or latched flags. Reads and actions address
+    the key individually so a presence check cannot consume a DOM alarm, and
+    CMIS bring-up need not decode an entire module for one state field.
+    `index` is the vendor's physical port index, also used by change events;
+    it is never a position in get_all_sfps()."""
+
+    __slots__ = ('key', 'index', )
+
+    def __init__(self, **fields):
+        """Keyword-only, and uniform across every row.
+
+        Spelling the columns out again here would duplicate `__slots__`, which
+        is the list the stub already carries -- and a constructor that drifts
+        from it is exactly what the generator exists to prevent.
+        """
+        for key in self.__slots__:
+            setattr(self, key, fields.pop(key, None))
+        if fields:
+            raise TypeError('SfpInfo got unexpected field(s): %s'
+                            % ', '.join(sorted(fields)))
+
+    def __repr__(self):
+        return 'SfpInfo(%s)' % ', '.join(
+            '%s=%r' % (k, getattr(self, k)) for k in self.__slots__)
+
+    def __eq__(self, other):
+        if not isinstance(other, SfpInfo):
             return NotImplemented
         return all(getattr(self, k) == getattr(other, k) for k in self.__slots__)
 
@@ -1181,9 +1297,10 @@ class FanDrawerInfoCols(object):
     SERIAL = 1 << 5
     STATUS_LED = 1 << 6
     MAXIMUM_CONSUMED_POWER = 1 << 7
+    NAME_TEXT = 1 << 8
 
     NONE = 0
-    ALL = 255
+    ALL = 511
 
 
 class ChassisInfoCols(object):
@@ -1243,9 +1360,15 @@ class ModuleInfoCols(object):
     MIDPLANE_IP = 1 << 13
     IS_MIDPLANE_REACHABLE = 1 << 14
     STATE_TRANSITION = 1 << 15
+    NAME_TEXT = 1 << 16
+    PRESENCE_TEXT = 1 << 17
+    REPLACEABLE_TEXT = 1 << 18
+    SLOT_TEXT = 1 << 19
+    OPER_STATUS_TEXT = 1 << 20
+    SHUTDOWN_ALLOWED = 1 << 21
 
     NONE = 0
-    ALL = 65535
+    ALL = 4194303
 
 
 class PlatformApi(object):
@@ -1535,8 +1658,9 @@ class PlatformApi(object):
 
 
     def _row_fan_drawer_info(self, dev, parent, i, fixed, cols):
-        return FanDrawerInfo(
-            name=_default(_text(_call(_get(dev, 'get_name'))), 'N/A'),
+        _reads = {}
+        row = FanDrawerInfo(
+            name=_default(_text(_cached_call(_reads, 'get_name', _get(dev, 'get_name'))), 'N/A'),
             key=fixed['key'],
             position_in_parent=(_call(_get(dev, 'get_position_in_parent'))) if cols & (1 << 0) else None,
             presence=(_default(_call(_get(dev, 'get_presence')), False)) if cols & (1 << 1) else False,
@@ -1544,9 +1668,22 @@ class PlatformApi(object):
             is_replaceable=(_default(_call(_get(dev, 'is_replaceable')), False)) if cols & (1 << 3) else False,
             model=(_text(_call(_get(dev, 'get_model')))) if cols & (1 << 4) else None,
             serial=(_text(_call(_get(dev, 'get_serial')))) if cols & (1 << 5) else None,
-            status_led=(_text(_call(_get(dev, 'get_status_led')))) if cols & (1 << 6) else None,
-            maximum_consumed_power=(_scalar(_call(_get(dev, 'get_maximum_consumed_power')), ('N/A',), ('int', 'str'))) if cols & (1 << 7) else None,
+            status_led=None,
+            maximum_consumed_power=(_scalar(_call_unsupported_default(_get(dev, 'get_maximum_consumed_power'), 0.0), ('N/A',), ('int', 'str'))) if cols & (1 << 7) else None,
+            name_text=(_text(_cached_call(_reads, 'get_name', _get(dev, 'get_name')))) if cols & (1 << 8) else None,
+            error=None,
+            error_repr=None,
+            error_column=None,
         )
+        try:
+            _column = 'status_led'
+            row.status_led = (_text(_call(_get(dev, 'get_status_led')))) if cols & (1 << 6) else None
+        except Exception as e:
+            row.error = str(e)
+            row.error_repr = repr(e)
+            row.error_column = _column
+        _reads.clear()
+        return row
 
     def _walk_fan_drawer_info(self, cols):
         """Every FanDrawerInfo, in declared order.
@@ -1576,6 +1713,7 @@ class PlatformApi(object):
 
 
     def _row_psu_info(self, dev, parent, i, fixed):
+        _reads = {}
         row = PsuInfo(
             name=_fmt(None, '{parent}', parent, i),
             kind=fixed['kind'],
@@ -1599,6 +1737,7 @@ class PlatformApi(object):
             voltage_high_threshold=None,
             voltage_low_threshold=None,
             maximum_supplied_power=None,
+            maximum_supplied_power_for_budget=None,
             power_warning_suppress_threshold=None,
             power_critical_threshold=None,
         )
@@ -1679,9 +1818,13 @@ class PlatformApi(object):
         except Exception:
             row.voltage_low_threshold = None
         try:
-            row.maximum_supplied_power = (_scalar(_call(_get(dev, 'get_maximum_supplied_power')), ('N/A',), ('int', 'str'))) if row.presence else None
+            row.maximum_supplied_power = (_scalar(_cached_call(_reads, 'get_maximum_supplied_power', _get(dev, 'get_maximum_supplied_power')), ('N/A',), ('int', 'str'))) if row.presence else None
         except Exception:
             row.maximum_supplied_power = None
+        try:
+            row.maximum_supplied_power_for_budget = (_scalar(_cached_call(_reads, 'get_maximum_supplied_power', _get(dev, 'get_maximum_supplied_power'), unsupported=0.0), ('N/A',), ('int', 'str'))) if row.presence else None
+        except Exception:
+            row.maximum_supplied_power_for_budget = None
         try:
             row.power_warning_suppress_threshold = _scalar(_call(_get(dev, 'get_psu_power_warning_suppress_threshold')), ('N/A',), ('int', 'str'))
         except Exception:
@@ -1690,6 +1833,7 @@ class PlatformApi(object):
             row.power_critical_threshold = _scalar(_call(_get(dev, 'get_psu_power_critical_threshold')), ('N/A',), ('int', 'str'))
         except Exception:
             row.power_critical_threshold = None
+        _reads.clear()
         return row
 
     def _walk_psu_info(self):
@@ -1773,27 +1917,41 @@ class PlatformApi(object):
 
 
     def _row_module_info(self, dev, parent, i, fixed, cols):
+        # One call, sliced by every column that wants a piece of it: the
+        # platform need not answer the same thing twice, and some of these
+        # getters block and log.  See `_share_calls`.
+        _shared0 = _call(_get(dev, 'get_name'))
+        _shared1 = _call(_get(dev, 'get_presence')) if cols & 131074 else None
+        _shared2 = _call(_get(dev, 'is_replaceable')) if cols & 262152 else None
+        _shared3 = _call(_get(dev, 'get_slot')) if cols & 524416 else None
+        _shared4 = _call(_get(dev, 'get_oper_status')) if cols & 1049088 else None
         return ModuleInfo(
-            name=_fmt(_text(_call(_get(dev, 'get_name'))), 'Module {i}', parent, i),
+            name=_fmt(_text(_shared0), 'Module {i}', parent, i),
             parent_name=parent,
             key=fixed['key'],
             parent_key=fixed['parent_key'],
             position_in_parent=(_call(_get(dev, 'get_position_in_parent'))) if cols & (1 << 0) else None,
-            presence=(_default(_call(_get(dev, 'get_presence')), False)) if cols & (1 << 1) else False,
+            presence=(_default(_shared1, False)) if cols & (1 << 1) else False,
             status=(_call(_get(dev, 'get_status'))) if cols & (1 << 2) else None,
-            is_replaceable=(_default(_call(_get(dev, 'is_replaceable')), False)) if cols & (1 << 3) else False,
+            is_replaceable=(_default(_shared2, False)) if cols & (1 << 3) else False,
             model=(_text(_call(_get(dev, 'get_model')))) if cols & (1 << 4) else None,
             serial=(_text(_call(_get(dev, 'get_serial')))) if cols & (1 << 5) else None,
             description=(_text(_call(_get(dev, 'get_description')))) if cols & (1 << 6) else None,
-            slot=(_scalar(_call(_get(dev, 'get_slot')), ('N/A',), ('int', 'str'))) if cols & (1 << 7) else None,
+            slot=(_scalar(_shared3, ('N/A',), ('int', 'str'))) if cols & (1 << 7) else None,
             type=(_text(_call(_get(dev, 'get_type')))) if cols & (1 << 8) else None,
-            oper_status=(_text(_call(_get(dev, 'get_oper_status')))) if cols & (1 << 9) else None,
+            oper_status=(_text(_shared4)) if cols & (1 << 9) else None,
             base_mac=(_text(_call(_get(dev, 'get_base_mac')))) if cols & (1 << 10) else None,
             dpu_id=(_scalar(_call(_get(dev, 'get_dpu_id')), ('N/A',), ('int', 'str'))) if cols & (1 << 11) else None,
-            maximum_consumed_power=(_scalar(_call(_get(dev, 'get_maximum_consumed_power')), ('N/A',), ('int', 'str'))) if cols & (1 << 12) else None,
+            maximum_consumed_power=(_scalar(_call_unsupported_default(_get(dev, 'get_maximum_consumed_power'), 0.0), ('N/A',), ('int', 'str'))) if cols & (1 << 12) else None,
             midplane_ip=(_text(_call(_get(dev, 'get_midplane_ip')))) if cols & (1 << 13) else None,
             is_midplane_reachable=(_call(_get(dev, 'is_midplane_reachable'))) if cols & (1 << 14) else None,
             state_transition=(_call_with_name(_get(dev, 'get_name'), _get(dev, 'get_module_state_transition'))) if cols & (1 << 15) else None,
+            name_text=(_text(_shared0)) if cols & (1 << 16) else None,
+            presence_text=(_text(_shared1)) if cols & (1 << 17) else None,
+            replaceable_text=(_text(_shared2)) if cols & (1 << 18) else None,
+            slot_text=(_text(_shared3)) if cols & (1 << 19) else None,
+            oper_status_text=(_text(_shared4)) if cols & (1 << 20) else None,
+            shutdown_allowed=(_call(_get(dev, 'is_shutdown_allowed'), as_text=True)) if cols & (1 << 21) else None,
         )
 
     def _walk_module_info(self, cols):
@@ -2037,7 +2195,8 @@ class PlatformApi(object):
 
 
     def _row_leak_sensor_info(self, dev, parent, i, fixed):
-        return LeakSensorInfo(
+        _reads = {}
+        row = LeakSensorInfo(
             name=_fmt(_text(_call(_get(dev, 'get_name'))), 'leakage{i}', parent, i),
             parent_name=parent,
             sensor_type=_text(_call(_get(dev, 'get_leak_sensor_type'))),
@@ -2045,9 +2204,14 @@ class PlatformApi(object):
             is_leak=_truthy(_call(_get(dev, 'is_leak'))),
             is_ok=_call(_get(dev, 'is_leak_sensor_ok')),
             severity=_text(_call(_get(dev, 'get_leak_severity'))),
-            profile_type=_text(_call(_get(_call(_get(dev, 'get_leak_profile')), 'get_type'))),
-            profile_max_minor_duration_sec=_scalar(_call(_get(_call(_get(dev, 'get_leak_profile')), 'get_leak_max_minor_duration_sec')), ('N/A',), ('int', 'str')),
+            profile_type=None,
+            profile_max_minor_duration_sec=None,
+            is_test=_call(_get(dev, 'is_test_leak')),
         )
+        row.profile_type = (_text(_call(_get(_cached_call(_reads, 'get_leak_profile', _get(dev, 'get_leak_profile')), 'get_type')))) if row.is_ok and row.is_leak is True and row.severity == 'MINOR' else None
+        row.profile_max_minor_duration_sec = (_scalar(_call(_get(_cached_call(_reads, 'get_leak_profile', _get(dev, 'get_leak_profile')), 'get_leak_max_minor_duration_sec')), ('N/A',), ('int', 'str'))) if row.is_ok and row.is_leak is True and row.severity == 'MINOR' else None
+        _reads.clear()
+        return row
 
     def _walk_leak_sensor_info(self):
         """Every LeakSensorInfo, in declared order.
@@ -2062,7 +2226,7 @@ class PlatformApi(object):
             i0 = 0
             if o0 is not None:
                 p0 = _fmt(None, 'chassis 1', '', i0)
-                for i, dev in enumerate(_iter(_call(_get(o0, 'get_all_leak_sensors')))):
+                for i, dev in enumerate(_iter(_leak_snapshot_sensors(_call(_get(o0, 'get_all_leak_sensors'))))):
                     out.append(self._row_leak_sensor_info(dev, p0, i, {}))
         except NotImplementedError:
             pass
@@ -2089,6 +2253,42 @@ class PlatformApi(object):
         except NotImplementedError:
             pass
         return out
+
+
+    def _row_sfp_info(self, dev, parent, i, fixed):
+        return SfpInfo(
+            key=fixed['key'],
+            index=fixed['index'],
+        )
+
+    def _walk_sfp_info(self, indices):
+        """Every SfpInfo, in declared order.
+
+        Each row carries its key, the path this walk took to the device; an
+        action follows that path back with `_find_sfp_info()`.
+        """
+        out = []
+        # ChassisBase.get_sfp
+        for i in _indices(indices):
+            dev = _indexed(self._chassis, 'get_sfp', i)
+            if dev is None:
+                continue
+            out.append(self._row_sfp_info(dev, 'chassis 1', i, {'key': 'sfp[%d]' % i, 'parent_key': None, 'index': i}))
+        return out
+
+    def _find_sfp_info(self, key):
+        """The device at a published SfpInfo key.
+
+        One getter per step of the key, not a walk: an action costs what
+        reaching the device costs, and reads nothing else on the way.
+        """
+        path = _parse_key(key)
+        # ChassisBase.get_sfp
+        if _shape(path) == (('sfp', True),):
+            dev = _indexed(self._chassis, 'get_sfp', path[0][1])
+            if dev is not None:
+                return dev
+        raise DeviceNotFound('no SfpInfo at %r' % key)
 
 
 
@@ -2171,6 +2371,15 @@ class PlatformApi(object):
 
 
 
+    def get_sfps(self, indices):
+        """Slots at port_config's physical indices, in the requested order.
+
+        Reach each slot through get_sfp(index), never get_all_sfps(). Missing
+        indices are skipped without shifting any other slot's key or index.
+        Empty cages still have rows. No EEPROM or latched flags are read.
+        """
+        return self._walk_sfp_info(indices)
+
     def get_chassis_info(self, cols=1048575):
         """The chassis.
 
@@ -2184,7 +2393,7 @@ class PlatformApi(object):
         """
         return self._walk_chassis_info(cols)[0]
 
-    def get_modules(self, cols=65535):
+    def get_modules(self, cols=4194303):
         """Every ModuleInfo, in declared order.
 
         `cols` is a bit per declinable column (see `ModuleInfoCols` on the Rust
@@ -2228,13 +2437,21 @@ class PlatformApi(object):
         """
         return self._walk_fan_info(cols, bool(absorb))
 
-    def get_fan_drawers(self, cols=255):
+    def get_psu_fans(self, key, include_details):
+        """Hand-written: psud reads only one PSU's fans, with details on insertion and LEDs on steady passes."""
+        return self._hatch.get_psu_fans(self, key, include_details, 2048, 264)
+
+    def get_fan_drawers(self, cols=511):
         """Every FanDrawerInfo, in declared order.
 
         `cols` is a bit per declinable column (see `FanDrawerInfoCols` on the Rust
         side, and `Snapshot(projected=True)`).  Columns outside it are left at
         their absent value rather than read.  The default is every column, so a
         caller that does not care reads what it always read.
+
+        A device whose getter raised is still a row, read up to that getter,
+        with `error`, `error_repr` and `error_column` set
+        (`Snapshot(per_row_errors=True)`).
         """
         return self._walk_fan_drawer_info(cols)
 
@@ -2265,6 +2482,10 @@ class PlatformApi(object):
         """
         return self._walk_leak_profile()
 
+    def get_major_leak_num_min_sensors(self):
+        """Hand-written: A system-wide liquid-cooling policy value, not a sensor column."""
+        return self._hatch.get_major_leak_num_min_sensors()
+
     def get_leak_sensors(self):
         """Every LeakSensorInfo, in declared order.
         """
@@ -2287,6 +2508,389 @@ class PlatformApi(object):
         singleton accessor would have to invent a row to say so.
         """
         return self._walk_watchdog_info()
+
+    def sfp_get_presence(self, sfp):
+        """Calls `DeviceBase.get_presence()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_presence')
+            if fn is None:
+                raise NotImplementedError('DeviceBase.get_presence is not implemented')
+            return _truthy(fn())
+
+    def sfp_is_replaceable(self, sfp):
+        """Calls `DeviceBase.is_replaceable()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'is_replaceable')
+            if fn is None:
+                raise NotImplementedError('DeviceBase.is_replaceable is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_reset_status(self, sfp):
+        """Calls `SfpBase.get_reset_status()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_reset_status')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_reset_status is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_lpmode(self, sfp):
+        """Calls `SfpBase.get_lpmode()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_lpmode')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_lpmode is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_error_description(self, sfp):
+        """Calls `SfpBase.get_error_description()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_error_description')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_error_description is not implemented')
+            return fn()
+
+    def sfp_get_type(self, sfp):
+        """Hand-written: sfp_type is a vendor attribute, not a base-class getter."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            return self._hatch.sfp_get_type(dev)
+
+    def sfp_uses_legacy_pm(self, sfp):
+        """Hand-written: Legacy PM capability probing must not invoke a getter or consume latched flags; hasattr is not a base-class call."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            return self._hatch.sfp_uses_legacy_pm(dev)
+
+    def sfp_get_transceiver_info(self, sfp):
+        """Calls `SfpBase.get_transceiver_info()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_info')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_transceiver_info is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_info_firmware_versions(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_info_firmware_versions()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_info_firmware_versions')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_info_firmware_versions is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_status(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_status()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_status')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_status is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_status_flags(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_status_flags()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_status_flags')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_status_flags is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_dom_real_value(self, sfp):
+        """Hand-written: Use bulk status only when the modern DOM method is absent, not when it returns None or raises."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            return self._hatch.sfp_get_transceiver_dom_real_value(dev)
+
+    def sfp_get_transceiver_dom_flags(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_dom_flags()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_dom_flags')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_dom_flags is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_threshold_info(self, sfp):
+        """Calls `SfpBase.get_transceiver_threshold_info()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_threshold_info')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_transceiver_threshold_info is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_temperature(self, sfp):
+        """Calls `SfpBase.get_temperature()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_temperature')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_temperature is not implemented')
+            return fn()
+
+    def sfp_get_transceiver_pm(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_pm()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_pm')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_pm is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_is_transceiver_vdm_supported(self, sfp):
+        """Calls `SfpOptoeBase.is_transceiver_vdm_supported()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'is_transceiver_vdm_supported')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.is_transceiver_vdm_supported is not implemented')
+            return _truthy(fn())
+
+    def sfp_is_vdm_statistic_supported(self, sfp):
+        """Calls `SfpOptoeBase.is_vdm_statistic_supported()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'is_vdm_statistic_supported')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.is_vdm_statistic_supported is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_transceiver_vdm_real_value_basic(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_vdm_real_value_basic()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_vdm_real_value_basic')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_vdm_real_value_basic is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_vdm_real_value_statistic(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_vdm_real_value_statistic()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_vdm_real_value_statistic')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_vdm_real_value_statistic is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_vdm_flags(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_vdm_flags()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_vdm_flags')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_vdm_flags is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_transceiver_vdm_thresholds(self, sfp):
+        """Calls `SfpOptoeBase.get_transceiver_vdm_thresholds()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_transceiver_vdm_thresholds')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_transceiver_vdm_thresholds is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_vdm_freeze_status(self, sfp):
+        """Calls `SfpOptoeBase.get_vdm_freeze_status()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_vdm_freeze_status')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_vdm_freeze_status is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_vdm_unfreeze_status(self, sfp):
+        """Calls `SfpOptoeBase.get_vdm_unfreeze_status()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'get_vdm_unfreeze_status')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.get_vdm_unfreeze_status is not implemented')
+            return _truthy(fn())
+
+    def sfp_set_lpmode(self, sfp, on):
+        """Set low-power mode through the SFP-level vendor hook.
+
+        For SFF-8472 modules (and vendor overrides that manage LPMode at the
+        slot level). On CMIS modules, `SfpOptoeBase.set_lpmode` waits for
+        `ModuleReady` while holding the slot lock; use `sfp_set_xcvr_lpmode`
+        for non-blocking CMIS/SFF-8636 decoder control."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'set_lpmode')
+            if fn is None:
+                raise NotImplementedError('SfpBase.set_lpmode is not implemented')
+            return _truthy(fn(on))
+
+    def sfp_set_xcvr_lpmode(self, sfp, on):
+        """Hand-written: Calls the decoder's set_lpmode directly, passing wait_state_change=False on CMIS decoders so bring-up does not block under the slot lock."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            return self._hatch.sfp_set_xcvr_lpmode(dev, on)
+
+    def sfp_reset(self, sfp):
+        """Calls `SfpBase.reset()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'reset')
+            if fn is None:
+                raise NotImplementedError('SfpBase.reset is not implemented')
+            return _truthy(fn())
+
+    def sfp_remove_xcvr_api(self, sfp):
+        """Calls `SfpBase.remove_xcvr_api()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'remove_xcvr_api')
+            if fn is None:
+                raise NotImplementedError('SfpBase.remove_xcvr_api is not implemented')
+            return fn()
+
+    def sfp_freeze_vdm_stats(self, sfp):
+        """Calls `SfpOptoeBase.freeze_vdm_stats()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'freeze_vdm_stats')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.freeze_vdm_stats is not implemented')
+            return _truthy(fn())
+
+    def sfp_unfreeze_vdm_stats(self, sfp):
+        """Calls `SfpOptoeBase.unfreeze_vdm_stats()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            fn = _get(dev, 'unfreeze_vdm_stats')
+            if fn is None:
+                raise NotImplementedError('SfpOptoeBase.unfreeze_vdm_stats is not implemented')
+            return _truthy(fn())
+
+    def sfp_read_eeprom(self, sfp, offset, num_bytes):
+        """Hand-written: Normalise the inherited EEPROM hook's bytearray to bytes, preserving a None read miss."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            return self._hatch.sfp_read_eeprom(dev, offset, num_bytes)
+
+    def sfp_write_eeprom(self, sfp, offset, data):
+        """Hand-written: The inherited EEPROM hook requires a bytearray buffer and a length derived from the supplied transport bytes."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            return self._hatch.sfp_write_eeprom(dev, offset, data)
+
+    def sfp_is_flat_memory(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().is_flat_memory()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return _truthy(None)
+            fn = _get(dev, 'is_flat_memory')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.is_flat_memory is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_module_type_abbreviation(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_module_type_abbreviation()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return None
+            fn = _get(dev, 'get_module_type_abbreviation')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_module_type_abbreviation is not implemented')
+            return fn()
+
+    def sfp_is_coherent_module(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().is_coherent_module()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return _truthy(None)
+            fn = _get(dev, 'is_coherent_module')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.is_coherent_module is not implemented')
+            return _truthy(fn())
+
+    def sfp_get_module_state(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_module_state()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return None
+            fn = _get(dev, 'get_module_state')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_module_state is not implemented')
+            return fn()
+
+    def sfp_get_cmis_rev(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_cmis_rev()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return None
+            fn = _get(dev, 'get_cmis_rev')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_cmis_rev is not implemented')
+            return fn()
+
+    def sfp_get_application_advertisement(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_application_advertisement()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return _escape_hatch.json_dumps(None)
+            fn = _get(dev, 'get_application_advertisement')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_application_advertisement is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_datapath_state(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_datapath_state()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return _escape_hatch.json_dumps(None)
+            fn = _get(dev, 'get_datapath_state')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_datapath_state is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_config_datapath_hostlane_status(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_config_datapath_hostlane_status()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return _escape_hatch.json_dumps(None)
+            fn = _get(dev, 'get_config_datapath_hostlane_status')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_config_datapath_hostlane_status is not implemented')
+            return _escape_hatch.json_dumps(fn())
+
+    def sfp_get_dpinit_pending(self, sfp):
+        """Calls `SfpBase.get_xcvr_api().get_dpinit_pending()` on the SfpInfo at `sfp`."""
+        dev = self._find_sfp_info(sfp)
+        with self._hatch.device_lock(dev):
+            dev = _call(_get(dev, 'get_xcvr_api'))
+            if dev is None:
+                return _escape_hatch.json_dumps(None)
+            fn = _get(dev, 'get_dpinit_pending')
+            if fn is None:
+                raise NotImplementedError('SfpBase.get_xcvr_api.get_dpinit_pending is not implemented')
+            return _escape_hatch.json_dumps(fn())
 
     def set_fan_led(self, fan, color):
         """Set the LED on one fan.
@@ -2443,24 +3047,46 @@ class PlatformApi(object):
             raise NotImplementedError('ModuleBase.module_post_startup is not implemented')
         return _truthy(fn())
 
+    def get_module_state_transition(self, module):
+        """Read one module's live transition flag without polling its peers.
+
+        chassisd must check the lock immediately before recovery, using the
+        module's own name, rather than a cached all-module snapshot."""
+        dev = self._find_module_info(module)
+        name = _text(_call(_get(dev, 'get_name')))
+        if name is None:
+            return None
+        fn = _get(dev, 'get_module_state_transition')
+        if fn is None:
+            raise NotImplementedError('ModuleBase.get_module_state_transition is not implemented')
+        return _truthy(fn(name))
+
     def set_module_state_transition(self, module, transition_type):
         """`pass_key`: the base class takes the module's own name as well.
 
-        False is the answer that matters: another operation holds the module
-        and has not timed out, and the caller must leave it alone."""
+        Only True confirms that the transition lock was acquired. False
+        means another operation holds it; None means the module name or lock
+        result is unavailable. Both False and None must be treated as lock
+        not acquired: the caller must not proceed with recovery."""
         dev = self._find_module_info(module)
+        name = _text(_call(_get(dev, 'get_name')))
+        if name is None:
+            return None
         fn = _get(dev, 'set_module_state_transition')
         if fn is None:
             raise NotImplementedError('ModuleBase.set_module_state_transition is not implemented')
-        return _truthy(fn(_text(_call(_get(dev, 'get_name'))), transition_type))
+        return _truthy(fn(name, transition_type))
 
     def clear_module_state_transition(self, module):
         """Calls `ModuleBase.clear_module_state_transition()` on the ModuleInfo at `module`."""
         dev = self._find_module_info(module)
+        name = _text(_call(_get(dev, 'get_name')))
+        if name is None:
+            return None
         fn = _get(dev, 'clear_module_state_transition')
         if fn is None:
             raise NotImplementedError('ModuleBase.clear_module_state_transition is not implemented')
-        return _truthy(fn(_text(_call(_get(dev, 'get_name')))))
+        return _truthy(fn(name))
 
     def clear_module_gnoi_halt(self, module):
         """Calls `ModuleBase.clear_module_gnoi_halt_in_progress()` on the ModuleInfo at `module`."""
@@ -2545,6 +3171,8 @@ class PlatformApi(object):
         `WatchdogBase.arm` answers the seconds it settled on, which need not
         be the seconds asked for, and -1 on failure."""
         target = _call(_get(self._chassis, 'get_watchdog'))
+        if target is None:
+            return None
         fn = _get(target, 'arm')
         if fn is None:
             raise NotImplementedError('ChassisBase.get_watchdog.arm is not implemented')
@@ -2553,6 +3181,8 @@ class PlatformApi(object):
     def disarm_watchdog(self):
         """Calls `ChassisBase.get_watchdog().disarm()`."""
         target = _call(_get(self._chassis, 'get_watchdog'))
+        if target is None:
+            return _truthy(None)
         fn = _get(target, 'disarm')
         if fn is None:
             raise NotImplementedError('ChassisBase.get_watchdog.disarm is not implemented')
@@ -2593,6 +3223,8 @@ class PlatformApi(object):
     def change_sed_password(self, new_password):
         """Calls `ChassisBase.get_sed_mgmt().change_sed_password()`."""
         target = _call(_get(self._chassis, 'get_sed_mgmt'))
+        if target is None:
+            return _truthy(None)
         fn = _get(target, 'change_sed_password')
         if fn is None:
             raise NotImplementedError('ChassisBase.get_sed_mgmt.change_sed_password is not implemented')
@@ -2601,6 +3233,8 @@ class PlatformApi(object):
     def reset_sed_password(self):
         """Calls `ChassisBase.get_sed_mgmt().reset_sed_password()`."""
         target = _call(_get(self._chassis, 'get_sed_mgmt'))
+        if target is None:
+            return _truthy(None)
         fn = _get(target, 'reset_sed_password')
         if fn is None:
             raise NotImplementedError('ChassisBase.get_sed_mgmt.reset_sed_password is not implemented')

@@ -11,6 +11,8 @@ import contextlib
 import enum
 import errno
 import functools
+import json
+import math
 import signal
 import sys
 import threading
@@ -1139,6 +1141,59 @@ def test_a_module_action_reaches_the_module():
     assert mod.rebooted == 'DPU'
 
 
+def test_live_transition_read_calls_only_the_addressed_module():
+    calls = []
+
+    class Transition(Module):
+        def get_module_state_transition(self, module_name):
+            calls.append(module_name)
+            return module_name == 'DPU2'
+
+    modules = [Transition('DPU%d' % index) for index in range(4)]
+    api = PlatformApi(Chassis(modules=modules))
+    assert api.get_module_state_transition('modules[2]') is True
+    assert calls == ['DPU2']
+    assert api.get_module_state_transition('modules[0]') is False
+    assert calls == ['DPU2', 'DPU0']
+
+
+@pytest.mark.parametrize('value', [None, False, True])
+def test_live_transition_read_preserves_optional_bool(value):
+    class Transition(Module):
+        def get_module_state_transition(self, module_name):
+            assert module_name == 'DPU0'
+            return value
+
+    api = PlatformApi(Chassis(modules=[Transition('DPU0')]))
+    assert api.get_module_state_transition('modules[0]') is value
+
+
+@pytest.mark.parametrize('unsupported', [False, True])
+@pytest.mark.parametrize('method,args', [
+    ('get_module_state_transition', ()),
+    ('set_module_state_transition', ('recovery',)),
+    ('clear_module_state_transition', ()),
+])
+def test_named_module_actions_do_not_call_vendor_with_unavailable_name(unsupported, method, args):
+    class Nameless(Module):
+        def get_name(self):
+            if unsupported:
+                raise NotImplementedError
+            return None
+
+        def get_module_state_transition(self, *args):
+            pytest.fail('must not read a transition without its module name')
+
+        def set_module_state_transition(self, *args):
+            pytest.fail('must not set a transition without its module name')
+
+        def clear_module_state_transition(self, *args):
+            pytest.fail('must not clear a transition without its module name')
+
+    api = PlatformApi(Chassis(modules=[Nameless('DPU0')]))
+    assert getattr(api, method)('modules[0]', *args) is None
+
+
 def test_pass_key_hands_the_module_its_own_name():
     # The action takes the key; the base class takes the module's name.
     mod = FullModule('LC1')
@@ -1353,13 +1408,13 @@ def test_a_nameless_leak_sensor_gets_the_daemons_own_fallback():
 
 def test_a_two_hop_field_reaches_through_the_profile():
     profile = Profile('rack', 30)
-    lc = LiquidCooling(sensors=[LeakSensor('leak-a', profile=profile)])
+    lc = LiquidCooling(sensors=[LeakSensor('leak-a', leak=True, severity='MINOR', profile=profile)])
     row = PlatformApi(CooledChassis(liquid=lc)).get_leak_sensors()[0]
     assert (row.profile_type, row.profile_max_minor_duration_sec) == ('rack', 30)
 
 
 def test_a_sensor_with_no_profile_leaves_the_profile_columns_absent():
-    lc = LiquidCooling(sensors=[LeakSensor('leak-a')])
+    lc = LiquidCooling(sensors=[LeakSensor('leak-a', leak=True, severity='MINOR')])
     row = PlatformApi(CooledChassis(liquid=lc)).get_leak_sensors()[0]
     assert row.profile_type is None
     assert row.profile_max_minor_duration_sec is None
@@ -1878,7 +1933,7 @@ def test_omitted_is_readable_at_runtime():
 
 
 def test_deferred_is_readable_at_runtime_and_names_its_phase():
-    assert any(path == 'SfpBase.get_transceiver_info'
+    assert any(path == 'SfpBase.get_power_override'
                for path, _reason in facade_module.DEFERRED)
     assert all('phase' in reason for _path, reason in facade_module.DEFERRED)
     assert not {p for p, _r in facade_module.DEFERRED} & {p for p, _r in facade_module.OMITTED}
@@ -2433,6 +2488,121 @@ def test_the_storage_object_is_built_once_and_absence_is_not_an_error():
     with fake_modules(**{'sonic_platform_base.sonic_storage.storage_devices': None}):
         assert hatch._storage_devices() is None
     assert hatch.get_storage_devices() == []
+
+
+@pytest.mark.parametrize('resource', [
+    'pcie', 'storage', 'eeprom', 'manager', 'sensor_yaml', 'sensor_devices',
+    'pcie_reads', 'storage_reads',
+])
+def test_shared_hatch_resources_do_not_publish_partial_initialization(resource, tmp_path):
+    import sonic_platform_base
+
+    api = PlatformApi(EventChassis((True, {})))
+    hatch = api._hatch
+    entered, finish, contender_ready = (threading.Event() for _ in range(3))
+    built, results, errors = [], {}, []
+    reading = resource.endswith('_reads')
+    target = ({'voltage_sensors': []} if resource == 'sensor_yaml'
+              else [object()] if resource == 'sensor_devices' else object())
+
+    def build(*args):
+        built.append(args)
+        if len(built) == 1:
+            entered.set()
+            assert finish.wait(5)
+        elif reading:
+            assert finish.is_set(), 'resource refreshes must not overlap'
+        return target
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = threading.RLock()
+
+        def __enter__(self):
+            if threading.current_thread() is second:
+                if self.lock.acquire(blocking=False):
+                    return self
+                contender_ready.set()
+            self.lock.acquire()
+            return self
+
+        def __exit__(self, *args):
+            self.lock.release()
+
+    method, lock_name = {
+        'pcie': ('_pcie_util', '_pcie_lock'),
+        'storage': ('_storage_devices', '_storage_lock'),
+        'eeprom': ('_eeprom_obj', '_eeprom_lock'),
+        'manager': ('_get', '_manager_lock'),
+        'sensor_yaml': ('_sensors_yaml', '_sensors_lock'),
+        'sensor_devices': ('voltage_sensors_from_yaml', '_sensors_lock'),
+        'pcie_reads': ('get_pcie_devices', '_pcie_lock'),
+        'storage_reads': ('get_storage_devices', '_storage_lock'),
+    }[resource]
+    setattr(hatch, lock_name, ObservedLock())
+    hatch._chassis.get_eeprom = build
+    hatch._chassis.get_thermal_manager = build
+    if resource == 'sensor_devices':
+        hatch._sensors_data = {'voltage_sensors': [{'name': 'voltage'}]}
+    if resource == 'pcie_reads':
+        class ReadingPcie(FakePcie):
+            def get_pcie_check(self):
+                build()
+                return [{'name': 'Root', 'bus': '00', 'dev': '01', 'fn': '0'}]
+
+        hatch._pcie, hatch._pcie_tried = ReadingPcie(), True
+    if resource == 'storage_reads':
+        class ReadingDisk(FakeDisk):
+            def fetch_parse_info(self, path):
+                build()
+                super().fetch_parse_info(path)
+
+        hatch._storage = _module('devices', devices={'sda': ReadingDisk()})
+        hatch._storage_tried = True
+    (tmp_path / 'sensors.yaml').write_text('{}')
+
+    def run(name):
+        try:
+            results[name] = getattr(hatch, method)()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            if threading.current_thread() is second:
+                contender_ready.set()
+
+    first = threading.Thread(target=run, args=('first',))
+    second = threading.Thread(target=run, args=('second',))
+    sensor_fs = _module('sensor_fs', VoltageSensorFs=_module('VoltageSensorFs', factory=build))
+    with platform_dir(str(tmp_path)), fake_modules(
+        sonic_platform=_module('sonic_platform'),
+        **{
+            'sonic_platform.pcie': _module('sonic_platform.pcie', Pcie=build),
+            'sonic_platform_base.sonic_storage.storage_devices': _module(
+                'storage_devices', StorageDevices=build, BLKDEV_BASE_PATH='/dev'),
+            'sonic_platform_base.sensor_fs': sensor_fs,
+        },
+    ), mock.patch.object(sonic_platform_base, 'sensor_fs', sensor_fs, create=True), \
+            mock.patch('yaml.safe_load', side_effect=build):
+        first.start()
+        try:
+            assert entered.wait(5)
+            second.start()
+            assert contender_ready.wait(5)
+            assert api.get_change_event(1).ok
+        finally:
+            finish.set()
+            first.join(5)
+            if second.ident is not None:
+                second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert not errors
+    if reading:
+        assert results['first'] == results['second']
+        assert len(results['first']) == 1
+        assert len(built) == 2
+    else:
+        assert results['first'] is results['second'] is target
+        assert len(built) == 1
 
 
 def test_a_disk_whose_parse_fails_publishes_none_of_its_refresh():
@@ -3563,3 +3733,819 @@ def test_a_number_that_is_not_an_int_keeps_its_fraction():
     assert scalar(Int64(), ('N/A',), ('int', 'str')) == 7
     assert isinstance(scalar(Int64(), ('N/A',), ('int', 'str')), int)
     assert scalar('N/A', ('N/A',), ('int', 'str')) is None
+
+
+@pytest.mark.parametrize('minimum', [0, 2, 5])
+def test_system_leak_minimum_is_read_from_the_platform(minimum):
+    class Cooling:
+        def get_major_leak_num_min_sensors(self):
+            return minimum
+    chassis = Chassis()
+    chassis.get_liquid_cooling = lambda: Cooling()
+    assert PlatformApi(chassis).get_major_leak_num_min_sensors() == minimum
+
+
+def test_pcie_constructor_failure_does_not_silently_select_another_driver():
+    class Broken:
+        def __init__(self, path):
+            raise RuntimeError('hardware failure')
+    with platform_dir(), fake_modules(
+        sonic_platform=_module('sonic_platform'),
+        **{'sonic_platform.pcie': _module('sonic_platform.pcie', Pcie=Broken)},
+    ):
+        with pytest.raises(RuntimeError, match='hardware failure'):
+            _hatch()._pcie_util()
+
+
+def test_scoped_psu_fans_skip_unrelated_devices_and_steady_speed_reads():
+    calls = []
+    class PsuFan:
+        def get_name(self): return 'psu-fan'
+        def get_speed(self): calls.append('speed'); return 50
+        def get_direction(self): calls.append('direction'); return 'intake'
+        def get_status_led(self): return 'green'
+    class Psu:
+        def get_name(self): return 'PSU 1'
+        def get_all_fans(self): return [PsuFan()]
+    class OnlyPsus:
+        def get_all_psus(self): return [Psu()]
+        def get_all_fan_drawers(self): raise AssertionError('unrelated drawer')
+        def get_all_modules(self): raise AssertionError('unrelated module')
+    api = PlatformApi(OnlyPsus())
+    row = api.get_psu_fans('psus[0]', True)[0]
+    assert (row.speed_pct, row.direction, row.key, row.parent_key) == (50, 'intake', 'psus[0]/fans[0]', 'psus[0]')
+    calls.clear()
+    assert api.get_psu_fans('psus[0]', False)[0].status_led == 'green'
+    assert calls == []
+
+
+def test_scoped_psu_fans_reuse_the_owning_facade(monkeypatch):
+    class Psu:
+        def get_name(self): return 'PSU 1'
+        def get_all_fans(self): return []
+    class Chassis:
+        def get_all_psus(self): return [Psu()]
+    api = PlatformApi(Chassis())
+    def forbidden(*args, **kwargs):
+        raise AssertionError('a scoped read must not construct another facade')
+    monkeypatch.setattr(facade_module, 'PlatformApi', forbidden)
+    assert api.get_psu_fans('psus[0]', False) == []
+
+
+@pytest.mark.parametrize('kind,method,field', [
+    ('psu', 'get_maximum_supplied_power', 'maximum_supplied_power_for_budget'),
+    ('drawer', 'get_maximum_consumed_power', 'maximum_consumed_power'),
+    ('module', 'get_maximum_consumed_power', 'maximum_consumed_power'),
+])
+@pytest.mark.parametrize('answer,expected', [
+    ('missing', 0.0), ('unsupported', 0.0), ('returned_unsupported', 0.0),
+    ('unknown', None), ('value', 12.5),
+])
+def test_power_budget_defaults_only_unsupported_getters(kind, method, field, answer, expected):
+    from sonic_platform_api.facade import FanDrawerInfoCols, ModuleInfoCols
+    class Device:
+        def get_name(self): return 'PSU 1' if kind == 'psu' else 'device'
+        def get_presence(self): return True
+        def get_powergood_status(self): return True
+    device = Device()
+    if answer != 'missing':
+        def read():
+            if answer == 'unsupported':
+                raise NotImplementedError()
+            return {'returned_unsupported': NotImplementedError, 'unknown': None, 'value': 12.5}[answer]
+        setattr(device, method, read)
+    class Chassis:
+        def get_all_psus(self): return [device] if kind == 'psu' else []
+        def get_all_fan_drawers(self): return [device] if kind == 'drawer' else []
+        def get_all_modules(self): return [device] if kind == 'module' else []
+    api = PlatformApi(Chassis())
+    rows = (api.get_psus() if kind == 'psu' else
+            api.get_fan_drawers(FanDrawerInfoCols.MAXIMUM_CONSUMED_POWER) if kind == 'drawer' else
+            api.get_modules(ModuleInfoCols.MAXIMUM_CONSUMED_POWER))
+    assert getattr(rows[0], field) == expected
+
+
+def test_module_shutdown_permission_is_read_only_when_requested():
+    from sonic_platform_api.facade import ModuleInfoCols
+
+    class Module:
+        def get_name(self):
+            return 'DPU0'
+
+    module = Module()
+
+    class Chassis:
+        def get_all_modules(self):
+            return [module]
+
+    def unsupported():
+        raise NotImplementedError
+
+    def failed():
+        raise OSError('platform read failed')
+
+    api = PlatformApi(Chassis())
+    cols = ModuleInfoCols.SHUTDOWN_ALLOWED
+    assert api.get_modules(cols)[0].shutdown_allowed is None
+    # A non-boolean answer is published verbatim. Only the text "true"
+    # (case-insensitive) permits the CLI to change the module's admin state.
+    import enum
+
+    class Permission(enum.Enum):
+        ALLOWED = True
+
+    for answer in (False, True, 'False', 'N/A', 1, 0, '', Permission.ALLOWED, NotImplementedError):
+        module.is_shutdown_allowed = lambda: answer
+        assert api.get_modules(cols)[0].shutdown_allowed == str(answer)
+    for getter in (lambda: None, unsupported):
+        module.is_shutdown_allowed = getter
+        assert api.get_modules(cols)[0].shutdown_allowed is None
+    module.is_shutdown_allowed = failed
+    assert api.get_modules(ModuleInfoCols.NONE)[0].shutdown_allowed is None
+    with pytest.raises(OSError, match='platform read failed'):
+        api.get_modules(cols)
+
+
+def test_module_publication_keeps_unknown_status_and_slot_spellings():
+    from sonic_platform_api.facade import ModuleInfoCols
+    calls = []
+    class Module:
+        def get_name(self): return 'LINE-CARD0'
+        def get_presence(self): calls.append('presence'); return None
+        def is_replaceable(self): return None
+        def get_slot(self): calls.append('slot'); return 'vendor-slot'
+        def get_oper_status(self): calls.append('status'); return 'Starting'
+    class Chassis:
+        def get_all_modules(self): return [Module()]
+    row = PlatformApi(Chassis()).get_modules(ModuleInfoCols.ALL)[0]
+    assert row.presence_text is None and row.replaceable_text is None
+    assert row.slot_text == 'vendor-slot'
+    assert row.oper_status_text == 'Starting'
+    assert sorted(calls) == ['presence', 'slot', 'status'], 'typed and text columns share each getter'
+
+
+@pytest.mark.parametrize('ok,leak,severity', [
+    (False, True, 'MINOR'), (True, False, 'MINOR'),
+    (True, True, 'CRITICAL'), (True, True, None),
+])
+def test_an_irrelevant_leak_profile_cannot_reject_a_sensor_snapshot(ok, leak, severity):
+    calls = []
+    class FaultyProfile(LeakSensor):
+        def get_leak_profile(self):
+            calls.append('profile')
+            raise RuntimeError('unrelated profile is unavailable')
+    sensor = FaultyProfile('leak-a', leak=leak, ok=ok, severity=severity)
+    row = PlatformApi(CooledChassis(liquid=LiquidCooling(sensors=[sensor]))).get_leak_sensors()[0]
+    assert (row.is_ok, row.is_leak, row.severity) == (ok, leak, severity)
+    assert row.profile_type is None and row.profile_max_minor_duration_sec is None
+    assert calls == []
+
+
+def test_a_minor_leak_reads_one_current_profile_per_snapshot():
+    calls = []
+    profile = Profile('rack', 30)
+    class ActiveSensor(LeakSensor):
+        def get_leak_profile(self):
+            calls.append('profile')
+            return profile
+    sensor = ActiveSensor('leak-a', leak=True, severity='MINOR')
+    api = PlatformApi(CooledChassis(liquid=LiquidCooling(sensors=[sensor])))
+    first = api.get_leak_sensors()[0]
+    assert (first.profile_type, first.profile_max_minor_duration_sec) == ('rack', 30)
+    assert calls == ['profile']
+    profile._secs = 5
+    second = api.get_leak_sensors()[0]
+    assert second.profile_max_minor_duration_sec == 5
+    assert calls == ['profile', 'profile']
+
+
+@pytest.mark.parametrize('answer,publication,budget', [
+    ('unsupported', None, 0.0), ('returned_unsupported', None, 0.0),
+    ('unknown', None, None), ('zero', 0.0, 0.0), ('value', 12.5, 12.5),
+    ('error', None, None),
+])
+def test_psu_publication_and_budget_share_one_raw_power_read(answer, publication, budget):
+    calls = []
+    class Psu:
+        def get_name(self): return 'PSU 1'
+        def get_presence(self): return True
+        def get_powergood_status(self): return True
+        def get_maximum_supplied_power(self):
+            calls.append('power')
+            if answer == 'unsupported':
+                raise NotImplementedError()
+            if answer == 'error':
+                raise RuntimeError('temporary read failure')
+            return {'returned_unsupported': NotImplementedError, 'unknown': None,
+                    'zero': 0.0, 'value': 12.5}[answer]
+    class Chassis:
+        def get_all_psus(self): return [Psu()]
+    row = PlatformApi(Chassis()).get_psus()[0]
+    assert row.maximum_supplied_power == publication
+    assert row.maximum_supplied_power_for_budget == budget
+    assert calls == ['power']
+
+
+def test_a_drawer_led_failure_does_not_hide_other_drawer_leds():
+    class LedDrawer(Drawer):
+        def get_status_led(self):
+            if self._name == 'bad':
+                raise OSError('drawer LED read failed')
+            return 'green'
+
+    api = PlatformApi(Chassis(drawers=[LedDrawer('bad', []), LedDrawer('good', [])]))
+    bad, good = api.get_fan_drawers(FanDrawerInfoCols.STATUS_LED)
+    assert (bad.name, bad.status_led, bad.error_column) == ('bad', None, 'status_led')
+    assert bad.error == 'drawer LED read failed'
+    assert bad.error_repr == "OSError('drawer LED read failed')"
+    assert (good.name, good.status_led, good.error) == ('good', 'green', None)
+
+
+def test_declining_a_drawer_led_is_not_a_failed_row():
+    class NoLed(Drawer):
+        def get_status_led(self):
+            raise NotImplementedError
+
+    row, = PlatformApi(Chassis(drawers=[NoLed('drawer', [])])).get_fan_drawers(
+        FanDrawerInfoCols.STATUS_LED)
+    assert row.status_led is None
+    assert (row.error, row.error_repr, row.error_column) == (None, None, None)
+
+
+@pytest.mark.parametrize('answer,expected', [(True, True), (False, False), (1, False), ('yes', False), (None, False)])
+def test_test_leak_flags_require_the_boolean_true(answer, expected):
+    class Sensor(LeakSensor):
+        def is_test_leak(self): return answer
+    sensor = Sensor('test', leak=True, severity='MINOR')
+    api = PlatformApi(CooledChassis(liquid=LiquidCooling(sensors=[sensor])))
+    assert api.get_leak_sensors()[0].is_test is expected
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_mixed_leaks_skip_only_the_injected_profile_and_read_each_sensor_once(reverse):
+    calls = []
+    class Sensor(LeakSensor):
+        def __init__(self, name, injected):
+            super().__init__(name, leak=True, severity='MINOR')
+            self.injected = injected
+        def get_name(self):
+            calls.append((self._name, 'name'))
+            return self._name
+        def is_leak_sensor_ok(self):
+            calls.append((self._name, 'health'))
+            return True
+        def is_leak(self):
+            calls.append((self._name, 'leak'))
+            return True
+        def get_leak_severity(self):
+            calls.append((self._name, 'severity'))
+            return 'MINOR'
+        def is_test_leak(self):
+            calls.append((self._name, 'test'))
+            return self.injected
+        def get_leak_profile(self):
+            calls.append((self._name, 'profile'))
+            if self.injected:
+                raise RuntimeError('injected profile must not be read')
+            return Profile('rack', 7)
+    sensors = [Sensor('injected', True), Sensor('physical', False)]
+    if reverse: sensors.reverse()
+    rows = PlatformApi(CooledChassis(liquid=LiquidCooling(sensors=sensors))).get_leak_sensors()
+    rows = {row.name: row for row in rows}
+    assert rows['injected'].is_test is True
+    assert rows['injected'].profile_max_minor_duration_sec is None
+    assert rows['physical'].is_test is False
+    assert rows['physical'].profile_max_minor_duration_sec == 7
+    for name in ('injected', 'physical'):
+        for method in ('name', 'health', 'leak', 'severity', 'test'):
+            assert calls.count((name, method)) == 1
+    assert ('injected', 'profile') not in calls
+    assert calls.count(('physical', 'profile')) == 1
+
+
+@pytest.mark.parametrize('failed_step', ['initialize', 'load', 'init_thermal_algorithm'])
+def test_policy_runs_after_attempted_initialization_even_when_a_step_fails(failed_step):
+    calls = []
+    class ThermalManager:
+        def initialize(self):
+            if failed_step == 'initialize': raise OSError('initialization failed')
+        def load(self, _path):
+            if failed_step == 'load': raise OSError('load failed')
+        def init_thermal_algorithm(self, _chassis):
+            if failed_step == 'init_thermal_algorithm': raise OSError('fan write failed')
+        def run_policy(self, _chassis): calls.append('policy')
+    class WithManager(Chassis):
+        def get_thermal_manager(self): return ThermalManager()
+    api = PlatformApi(WithManager())
+    with pytest.raises(OSError): api.tm_initialize()
+    for _ in range(3): api.tm_run_policy()
+    assert calls == ['policy'] * 3
+
+
+@pytest.mark.parametrize('count', [1, 2])
+def test_injected_leaks_alone_still_read_their_profile(count):
+    calls = []
+    class Sensor(LeakSensor):
+        def is_test_leak(self): return True
+        def get_leak_profile(self):
+            calls.append(self._name)
+            return Profile('rack', 7)
+    sensors = [Sensor('test%d' % i, leak=True, severity='MINOR') for i in range(count)]
+    rows = PlatformApi(CooledChassis(liquid=LiquidCooling(sensors=sensors))).get_leak_sensors()
+    assert [(r.is_test, r.profile_max_minor_duration_sec) for r in rows] == [(True, 7)] * count
+    assert calls == [sensor._name for sensor in sensors]
+
+
+def test_a_vendor_pcie_that_exits_in_its_constructor_has_an_empty_parts_list():
+    calls = []
+    class ExitingPcie:
+        def __init__(self, path):
+            calls.append(path)
+            raise SystemExit()
+    hatch = _hatch()
+    with platform_dir(), fake_modules(
+        sonic_platform=_module('sonic_platform'),
+        **{'sonic_platform.pcie': _module('sonic_platform.pcie', Pcie=ExitingPcie)},
+    ):
+        assert hatch.get_pcie_devices() == []
+        assert hatch.get_pcie_devices() == []
+        assert hatch.get_pcie_aer_stats(0, 0, 0) == []
+    assert len(calls) == 1
+
+
+def test_storage_constructor_errors_are_retried_and_not_silenced():
+    calls = []
+    class Storage:
+        def __init__(self):
+            calls.append('construct')
+            raise RuntimeError('cannot list /sys/block')
+    hatch = _hatch()
+    name = 'sonic_platform_base.sonic_storage.storage_devices'
+    with fake_modules(**{name: _module(name, StorageDevices=Storage)}):
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match='cannot list /sys/block'):
+                hatch.get_storage_devices()
+    assert calls == ['construct', 'construct']
+
+
+@pytest.mark.parametrize('failed_step', ['read_eeprom', 'update_eeprom_db'])
+def test_eeprom_internal_attribute_errors_keep_their_diagnostic(failed_step):
+    class Eeprom:
+        def read_eeprom(self):
+            if failed_step == 'read_eeprom': raise AttributeError('vendor read bug')
+            return b'image'
+        def update_eeprom_db(self, _data): raise AttributeError('vendor update bug')
+    hatch = _hatch()
+    hatch._eeprom = Eeprom()
+    with pytest.raises(AttributeError, match='vendor .* bug'):
+        hatch.eeprom_update_db()
+
+
+def sfp_facade(sfp):
+    """Keep the same slot object behind inventory, actions and decoder reads."""
+    from types import SimpleNamespace
+    return PlatformApi(SimpleNamespace(get_sfp=lambda index: sfp if index == 0 else None))
+
+
+def test_sfp_inventory_and_capability_discovery_do_not_read_hardware():
+    sfp = mock.Mock(spec=['get_presence', 'get_transceiver_pm'])
+    api = sfp_facade(sfp)
+    key = api.get_sfps([0])[0].key
+    assert api.sfp_uses_legacy_pm(key)
+    assert sfp.mock_calls == []
+    sfp.get_presence.return_value = False
+    assert api.sfp_get_presence(key) is False
+    sfp.get_presence.assert_called_once_with()
+    sfp.get_transceiver_pm.assert_not_called()
+
+
+@pytest.mark.parametrize('key', [
+    'sfp[-1]', 'sfp[1]', 'fans[0]', 'sfp[0]/fans[0]', 'sfps[0]',
+])
+def test_sfp_actions_and_hatches_reject_keys_outside_the_inventory(key):
+    from sonic_platform_api.facade import DeviceNotFound
+    sfp = mock.Mock()
+    api = sfp_facade(sfp)
+    with pytest.raises(DeviceNotFound):
+        api.sfp_set_lpmode(key, True)
+    with pytest.raises(DeviceNotFound):
+        api.sfp_read_eeprom(key, 0, 1)
+    assert sfp.mock_calls == []
+
+
+@pytest.mark.parametrize('first_index', [0, 1])
+def test_sfp_rows_keep_physical_indices_across_sparse_inventories(first_index):
+    slots = {
+        first_index: mock.Mock(spec=['get_presence', 'set_lpmode']),
+        first_index + 2: mock.Mock(spec=['get_presence', 'set_lpmode']),
+    }
+    chassis = mock.Mock(spec=['get_sfp', 'get_all_sfps', 'get_change_event'])
+    chassis.get_sfp.side_effect = slots.get
+    chassis.get_all_sfps.return_value = list(slots.values())
+    api = PlatformApi(chassis)
+    rows = api.get_sfps([first_index + 2, first_index + 1, first_index])
+    assert [(row.index, row.key) for row in rows] == [
+        (first_index + 2, 'sfp[%d]' % (first_index + 2)),
+        (first_index, 'sfp[%d]' % first_index),
+    ]
+    assert all(slot.mock_calls == [] for slot in slots.values())
+    slots[first_index].get_presence.return_value = False
+    slots[first_index + 2].get_presence.return_value = True
+    assert api.sfp_get_presence(rows[0].key) is True
+    assert api.sfp_get_presence(rows[1].key) is False
+    api.sfp_set_lpmode(rows[0].key, True)
+    slots[first_index + 2].set_lpmode.assert_called_once_with(True)
+    slots[first_index].set_lpmode.assert_not_called()
+    chassis.get_change_event.return_value = True, {'sfp': {str(rows[0].index): '1'}}
+    event, = api.get_change_event(1).events
+    assert event.device_id == str(rows[0].index)
+    assert api.get_sfps([rows[0].index]) == [rows[0]]
+    assert api.get_sfps([]) == []
+    chassis.get_all_sfps.assert_not_called()
+
+
+@pytest.mark.parametrize('index', [-1, True, '1', 2**32])
+def test_sfp_inventory_rejects_nonphysical_indices_without_reading_a_slot(index):
+    chassis = mock.Mock(spec=['get_sfp'])
+    with pytest.raises(ValueError, match='physical port index'):
+        PlatformApi(chassis).get_sfps([index])
+    chassis.get_sfp.assert_not_called()
+
+
+@pytest.mark.parametrize('pm, vdm, legacy', [
+    (False, False, False), (True, False, True),
+    (False, True, False), (True, True, False),
+])
+def test_sfp_legacy_pm_is_one_declared_capability(pm, vdm, legacy):
+    methods = (['get_transceiver_pm'] if pm else []) + (
+        ['is_transceiver_vdm_supported'] if vdm else [])
+    sfp = mock.Mock(spec=methods)
+    assert sfp_facade(sfp).sfp_uses_legacy_pm('sfp[0]') is legacy
+    assert sfp.mock_calls == []
+
+
+@pytest.mark.parametrize('method', [
+    'get_transceiver_info', 'get_transceiver_info_firmware_versions',
+    'get_transceiver_status', 'get_transceiver_status_flags',
+    'get_transceiver_dom_real_value', 'get_transceiver_dom_flags',
+    'get_transceiver_threshold_info', 'get_transceiver_pm',
+    'get_transceiver_vdm_real_value_basic', 'get_transceiver_vdm_real_value_statistic',
+    'get_transceiver_vdm_flags', 'get_transceiver_vdm_thresholds',
+])
+def test_sfp_json_readings_preserve_vendor_fields_and_nonfinite_values(method):
+    sfp = mock.Mock(spec=[method])
+    getter = getattr(sfp, method)
+    getter.return_value = {
+        'power': float('-inf'), 'nested': [float('inf'), float('nan'), None],
+        'note': 'quoted "Infinity" and NaN', 'temperature': 42.5,
+        'vendor': b'ACME', 7: False,
+    }
+    api = sfp_facade(sfp)
+    result = json.loads(getattr(api, 'sfp_' + method)(api.get_sfps([0])[0].key))
+    assert result == {
+        'power': '-inf', 'nested': ['inf', 'nan', None],
+        'note': 'quoted "Infinity" and NaN', 'temperature': 42.5,
+        'vendor': "b'ACME'", '7': False,
+    }
+    getter.assert_called_once_with()
+    getter.return_value = None
+    assert json.loads(getattr(api, 'sfp_' + method)('sfp[0]')) is None
+
+
+@pytest.mark.parametrize('value', [42, 42.5, None, float('-inf'), float('inf'), float('nan')])
+def test_sfp_temperature_is_a_typed_optional_reading(value):
+    sfp = mock.Mock(spec=['get_temperature'])
+    sfp.get_temperature.return_value = value
+    result = sfp_facade(sfp).sfp_get_temperature('sfp[0]')
+    if isinstance(value, float) and math.isnan(value):
+        assert math.isnan(result)
+    else:
+        assert result == value
+        assert type(result) is type(value)
+
+
+def test_sfp_legacy_dom_fallback_does_not_mask_modern_empty_reads_or_errors():
+    legacy = mock.Mock(spec=['get_transceiver_bulk_status'])
+    legacy.get_transceiver_bulk_status.return_value = {'rx1power': float('-inf')}
+    assert json.loads(sfp_facade(legacy).sfp_get_transceiver_dom_real_value('sfp[0]')) == {
+        'rx1power': '-inf',
+    }
+    modern = mock.Mock(spec=['get_transceiver_dom_real_value', 'get_transceiver_bulk_status'])
+    modern.get_transceiver_dom_real_value.return_value = None
+    api = sfp_facade(modern)
+    assert json.loads(api.sfp_get_transceiver_dom_real_value('sfp[0]')) is None
+    modern.get_transceiver_dom_real_value.side_effect = OSError('EEPROM read failed')
+    with pytest.raises(OSError, match='EEPROM read failed'):
+        api.sfp_get_transceiver_dom_real_value('sfp[0]')
+    modern.get_transceiver_bulk_status.assert_not_called()
+
+
+def test_sfp_direct_reads_follow_decoder_replacement_without_aggregate_reads():
+    sfp = mock.Mock(spec=['get_xcvr_api', 'remove_xcvr_api', 'get_transceiver_status'])
+    first, second = mock.Mock(), mock.Mock()
+    first.get_datapath_state.return_value = {'DP1State': 'Deactivated'}
+    second.get_datapath_state.return_value = {'DP1State': 'Activated'}
+    sfp.get_xcvr_api.side_effect = [first, second]
+    api = sfp_facade(sfp)
+    key = api.get_sfps([0])[0].key
+    assert json.loads(api.sfp_get_datapath_state(key)) == {'DP1State': 'Deactivated'}
+    api.sfp_remove_xcvr_api(key)
+    assert json.loads(api.sfp_get_datapath_state(key)) == {'DP1State': 'Activated'}
+    sfp.remove_xcvr_api.assert_called_once_with()
+    sfp.get_transceiver_status.assert_not_called()
+
+
+@pytest.mark.parametrize('method, absent', [
+    ('sfp_is_flat_memory', None),
+    ('sfp_get_module_state', None),
+    ('sfp_get_datapath_state', 'null'),
+])
+def test_sfp_an_absent_decoder_is_not_an_unsupported_method(method, absent):
+    sfp = mock.Mock(spec=['get_xcvr_api'])
+    sfp.get_xcvr_api.return_value = None
+    api = sfp_facade(sfp)
+    assert getattr(api, method)('sfp[0]') == absent
+    sfp.get_xcvr_api.return_value = object()
+    with pytest.raises(NotImplementedError):
+        getattr(api, method)('sfp[0]')
+    sfp.get_xcvr_api.side_effect = OSError('EEPROM read failed')
+    with pytest.raises(OSError, match='EEPROM read failed'):
+        getattr(api, method)('sfp[0]')
+
+
+@pytest.mark.parametrize('status', ['0', '1'])
+def test_sfp_hotplug_cannot_be_overwritten_by_inflight_decoder_construction(status):
+    from types import SimpleNamespace
+    from sonic_platform_base.sfp_base import SfpBase
+
+    polling, deliver = threading.Event(), threading.Event()
+    constructing, finish = threading.Event(), threading.Event()
+    invalidated = threading.Event()
+
+    class Factory:
+        generation = 1
+
+        def create_xcvr_api(self, bank):
+            generation = self.generation
+            if generation == 1:
+                constructing.set()
+                assert finish.wait(5)
+            return SimpleNamespace(get_module_state=lambda: 'generation %d' % generation)
+
+    sfp = SfpBase()
+    factory = sfp._xcvr_api_factory = Factory()
+    other = mock.Mock(spec=['get_presence'])
+    other.get_presence.return_value = False
+
+    def poll(timeout):
+        polling.set()
+        assert deliver.wait(5)
+        factory.generation = 2
+        sfp.remove_xcvr_api()
+        invalidated.set()
+        return False, {'sfp': {7: status}, 'sfp_error': {7: 'vendor error'}}
+
+    api = PlatformApi(SimpleNamespace(
+        get_sfp={7: sfp, 11: other}.get, get_change_event=poll,
+    ))
+    key, other_key = [row.key for row in api.get_sfps([7, 11])]
+    results, errors = {}, []
+
+    def run(name, fn):
+        try:
+            results[name] = fn()
+        except BaseException as error:
+            errors.append(error)
+
+    poller = threading.Thread(target=run, args=('event', lambda: api.get_change_event(0)))
+    reader = threading.Thread(target=run, args=('read', lambda: api.sfp_get_module_state(key)))
+    poller.start()
+    try:
+        assert polling.wait(5)
+        reader.start()
+        assert constructing.wait(5), 'the event wait must not lock slot reads'
+        assert api.sfp_get_presence(other_key) is False
+        deliver.set()
+        assert invalidated.wait(5)
+    finally:
+        deliver.set()
+        finish.set()
+        poller.join(5)
+        if reader.ident is not None:
+            reader.join(5)
+    assert not poller.is_alive() and not reader.is_alive()
+    assert not errors
+    assert results['read'] == 'generation 1'
+    assert results['event'].ok is False
+    assert results['event'].events[1].status == 'vendor error'
+    assert api.sfp_get_module_state(key) == 'generation 2'
+
+
+def test_sfp_eeprom_preserves_binary_buffers_misses_and_failed_writes():
+    sfp = mock.Mock(spec=['read_eeprom', 'write_eeprom'])
+    api = sfp_facade(sfp)
+    key = api.get_sfps([0])[0].key
+    sfp.read_eeprom.return_value = bytearray([0, 128, 255])
+    assert api.sfp_read_eeprom(key, 129, 3) == b'\x00\x80\xff'
+    sfp.read_eeprom.assert_called_once_with(129, 3)
+    sfp.read_eeprom.return_value = None
+    assert api.sfp_read_eeprom(key, 129, 3) is None
+    def write(offset, length, buffer):
+        buffer[0] = 0x55
+        return False
+
+    sfp.write_eeprom.side_effect = write
+    assert api.sfp_write_eeprom(key, 129, b'\x00\x80\xff') is False
+    sfp.write_eeprom.assert_called_once_with(129, 3, bytearray([0x55, 128, 255]))
+    with pytest.raises(ValueError):
+        api.sfp_read_eeprom(key, -1, 3)
+    with pytest.raises(ValueError):
+        api.sfp_read_eeprom(key, 0, -1)
+    with pytest.raises(ValueError):
+        api.sfp_write_eeprom(key, -1, b'')
+
+
+def test_sfp_set_xcvr_lpmode_calls_decoder_without_waiting_on_cmis():
+    calls = []
+
+    class CmisDecoder:
+        def set_lpmode(self, lpmode, wait_state_change=True):
+            calls.append(('cmis', lpmode, wait_state_change))
+            return True
+
+    class SffDecoder:
+        def set_lpmode(self, lpmode):
+            calls.append(('sff', lpmode))
+            return False
+
+    class NoMethodDecoder:
+        pass
+
+    sfp = mock.Mock()
+    api = sfp_facade(sfp)
+    key = api.get_sfps([0])[0].key
+
+    sfp.get_xcvr_api.return_value = CmisDecoder()
+    assert api.sfp_set_xcvr_lpmode(key, False) is True
+    assert calls == [('cmis', False, False)]
+
+    sfp.get_xcvr_api.return_value = SffDecoder()
+    assert api.sfp_set_xcvr_lpmode(key, True) is False
+    assert calls == [('cmis', False, False), ('sff', True)]
+
+    sfp.get_xcvr_api.return_value = None
+    assert api.sfp_set_xcvr_lpmode(key, False) is None
+
+    sfp.get_xcvr_api.return_value = NoMethodDecoder()
+    with pytest.raises(NotImplementedError):
+        api.sfp_set_xcvr_lpmode(key, False)
+
+
+def test_change_event_invalidation_error_does_not_drop_batch_events(caplog):
+    invalidated = []
+
+    class BrokenSfp:
+        def remove_xcvr_api(self):
+            raise AttributeError('missing cache')
+
+    class GoodSfp:
+        def remove_xcvr_api(self):
+            invalidated.append(2)
+
+    class EvChassis:
+        def __init__(self):
+            self._sfps = {1: BrokenSfp(), 2: GoodSfp()}
+
+        def get_sfp(self, index):
+            return self._sfps.get(index)
+
+        def get_change_event(self, timeout_ms):
+            return True, {'sfp': {'1': '1', '2': '0'}}
+
+    api = PlatformApi(EvChassis())
+    with caplog.at_level('ERROR'):
+        batch = api.get_change_event(100)
+    assert batch.ok is True
+    assert [(e.device_type, e.device_id, e.status) for e in batch.events] == [
+        ('sfp', '1', '1'),
+        ('sfp', '2', '0'),
+    ]
+    assert invalidated == [2]
+    assert any('Failed to invalidate SFP 1' in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize('method, attr, ret, expected', [
+    ('sfp_get_presence', 'get_presence', 1, True),
+    ('sfp_is_replaceable', 'is_replaceable', True, True),
+    ('sfp_get_reset_status', 'get_reset_status', False, False),
+    ('sfp_get_lpmode', 'get_lpmode', True, True),
+    ('sfp_get_error_description', 'get_error_description', 'OK', 'OK'),
+    ('sfp_is_transceiver_vdm_supported', 'is_transceiver_vdm_supported', True, True),
+    ('sfp_is_vdm_statistic_supported', 'is_vdm_statistic_supported', False, False),
+    ('sfp_get_vdm_freeze_status', 'get_vdm_freeze_status', True, True),
+    ('sfp_get_vdm_unfreeze_status', 'get_vdm_unfreeze_status', False, False),
+    ('sfp_reset', 'reset', True, True),
+    ('sfp_freeze_vdm_stats', 'freeze_vdm_stats', True, True),
+    ('sfp_unfreeze_vdm_stats', 'unfreeze_vdm_stats', False, False),
+])
+def test_sfp_scalar_and_action_methods_forward_and_raise_when_missing(method, attr, ret, expected):
+    sfp = mock.Mock(spec=[attr])
+    getattr(sfp, attr).return_value = ret
+    assert getattr(sfp_facade(sfp), method)('sfp[0]') == expected
+    getattr(sfp, attr).assert_called_once_with()
+
+    empty_sfp = mock.Mock(spec=[])
+    with pytest.raises(NotImplementedError):
+        getattr(sfp_facade(empty_sfp), method)('sfp[0]')
+
+
+def test_sfp_get_type_and_missing_direct_methods():
+    sfp = mock.Mock(spec=['sfp_type'])
+    sfp.sfp_type = 'QSFP_DD'
+    assert sfp_facade(sfp).sfp_get_type('sfp[0]') == 'QSFP_DD'
+
+    empty_sfp = mock.Mock(spec=[])
+    api = sfp_facade(empty_sfp)
+    for method in (
+        'sfp_get_transceiver_info',
+        'sfp_get_transceiver_info_firmware_versions',
+        'sfp_get_transceiver_status',
+        'sfp_get_transceiver_status_flags',
+        'sfp_get_transceiver_dom_flags',
+        'sfp_get_transceiver_threshold_info',
+        'sfp_get_temperature',
+        'sfp_get_transceiver_pm',
+        'sfp_get_transceiver_vdm_real_value_basic',
+        'sfp_get_transceiver_vdm_real_value_statistic',
+        'sfp_get_transceiver_vdm_flags',
+        'sfp_get_transceiver_vdm_thresholds',
+        'sfp_remove_xcvr_api',
+    ):
+        with pytest.raises(NotImplementedError):
+            getattr(api, method)('sfp[0]')
+    with pytest.raises(NotImplementedError):
+        api.sfp_set_lpmode('sfp[0]', True)
+
+
+@pytest.mark.parametrize('method, attr, ret, expected, absent', [
+    ('sfp_is_flat_memory', 'is_flat_memory', True, True, None),
+    ('sfp_get_module_type_abbreviation', 'get_module_type_abbreviation', 'QSFP-DD', 'QSFP-DD', None),
+    ('sfp_is_coherent_module', 'is_coherent_module', False, False, None),
+    ('sfp_get_module_state', 'get_module_state', 'ModuleReady', 'ModuleReady', None),
+    ('sfp_get_cmis_rev', 'get_cmis_rev', '5.0', '5.0', None),
+    ('sfp_get_application_advertisement', 'get_application_advertisement', {'1': {'host_electrical_interface_id': '400GAUI-8'}}, '{"1": {"host_electrical_interface_id": "400GAUI-8"}}', 'null'),
+    ('sfp_get_datapath_state', 'get_datapath_state', {'DP1State': 'DPActivated'}, '{"DP1State": "DPActivated"}', 'null'),
+    ('sfp_get_config_datapath_hostlane_status', 'get_config_datapath_hostlane_status', {'ConfigStatusLane1': 'ConfigSuccess'}, '{"ConfigStatusLane1": "ConfigSuccess"}', 'null'),
+    ('sfp_get_dpinit_pending', 'get_dpinit_pending', {'DPInitPending1': False}, '{"DPInitPending1": false}', 'null'),
+])
+def test_sfp_decoder_methods_cover_present_absent_and_unimplemented(method, attr, ret, expected, absent):
+    decoder = mock.Mock(spec=[attr])
+    getattr(decoder, attr).return_value = ret
+    sfp = mock.Mock(spec=['get_xcvr_api'])
+    sfp.get_xcvr_api.return_value = decoder
+    api = sfp_facade(sfp)
+    assert getattr(api, method)('sfp[0]') == expected
+    getattr(decoder, attr).assert_called_once_with()
+
+    sfp.get_xcvr_api.return_value = None
+    assert getattr(api, method)('sfp[0]') == absent
+
+    sfp.get_xcvr_api.return_value = object()
+    with pytest.raises(NotImplementedError):
+        getattr(api, method)('sfp[0]')
+
+
+def test_sfp_set_xcvr_lpmode_handles_uninspectable_callable():
+    class OpaqueCallable:
+        def __call__(self, on):
+            return on
+
+    decoder = mock.Mock(spec=['set_lpmode'])
+    decoder.set_lpmode = OpaqueCallable()
+    sfp = mock.Mock(spec=['get_xcvr_api'])
+    sfp.get_xcvr_api.return_value = decoder
+    api = sfp_facade(sfp)
+    with mock.patch('sonic_platform_api._escape_hatch.inspect.signature', side_effect=ValueError('opaque')):
+        assert api.sfp_set_xcvr_lpmode('sfp[0]', True) is True
+
+
+@pytest.mark.parametrize('device_id', [True, 'bad', -1])
+def test_change_event_invalidation_ignores_non_physical_sfp_ids(device_id):
+    chassis = mock.Mock(spec=['get_sfp', 'get_change_event'])
+    chassis.get_change_event.return_value = True, {'sfp': {device_id: '1'}}
+    batch = PlatformApi(chassis).get_change_event(10)
+    assert batch.ok is True
+    assert len(batch.events) == 1
+    chassis.get_sfp.assert_not_called()
+
+
+def test_watchdog_and_sed_mgmt_return_none_when_subdevice_absent():
+    chassis = mock.Mock(spec=['get_watchdog', 'get_sed_mgmt'])
+    chassis.get_watchdog.return_value = None
+    chassis.get_sed_mgmt.return_value = None
+    api = PlatformApi(chassis)
+    assert api.arm_watchdog(30) is None
+    assert api.disarm_watchdog() is None
+    assert api.change_sed_password('pw') is None
+    assert api.reset_sed_password() is None
+

@@ -113,6 +113,33 @@ class TestChassisBase:
 
             assert exception_raised
 
+    @mock.patch.object(chassis_base, 'device_info', None)
+    def test_bmc_if_link_status_no_device_info(self):
+        chassis = ChassisBase()
+        assert chassis.get_bmc_if_link_status() == (False, "Platform does not support BMC")
+
+    @mock.patch('sonic_py_common.device_info.is_switch_host', return_value=True)
+    @mock.patch('sonic_py_common.device_info.is_switch_bmc', return_value=False)
+    @mock.patch('sonic_py_common.device_info.get_bmc_data',
+                return_value={'bmc_if_name': 'bmc0', 'bmc_addr': '169.254.100.1'})
+    def test_bmc_if_link_status_link_down(self, _m1, _m2, _m3):
+        chassis = ChassisBase()
+        with mock.patch('builtins.open', mock.mock_open(read_data='down\n')):
+            assert chassis.get_bmc_if_link_status() == (False, 'bmc0 link is down')
+        with mock.patch('builtins.open', side_effect=IOError):
+            assert chassis.get_bmc_if_link_status() == (False, 'bmc0 interface not found')
+
+    @mock.patch('sonic_platform_base.chassis_base.subprocess.run',
+                return_value=mock.MagicMock(returncode=0))
+    @mock.patch('sonic_py_common.device_info.is_switch_host', return_value=True)
+    @mock.patch('sonic_py_common.device_info.is_switch_bmc', return_value=False)
+    @mock.patch('sonic_py_common.device_info.get_bmc_data',
+                return_value={'bmc_if_name': 'bmc0', 'bmc_addr': '169.254.100.1'})
+    def test_bmc_if_link_status_all_ok(self, _m1, _m2, _m3, _m4):
+        chassis = ChassisBase()
+        with mock.patch('builtins.open', mock.mock_open(read_data='up\n')):
+            assert chassis.get_bmc_if_link_status() == (True, '')
+
     def test_smartswitch(self):
         chassis = ChassisBase()
         assert(chassis.is_smartswitch() == False)
@@ -236,10 +263,32 @@ class TestChassisBase:
         err_neg = capsys.readouterr().err
         assert "PDB index -4 out of range (0-2)" in err_neg
 
-    def test_no_cpo_data(self):
+    @mock.patch("sonic_platform_base.chassis_base.syslog.syslog")
+    def test_no_cpo_data(self, mock_syslog):
         chassis = ChassisBase()
         self.mock_get_cpo_data.assert_called_once()
         assert chassis.get_num_cpos() == 0
+        mock_syslog.assert_not_called()
+
+    @mock.patch("sonic_platform_base.chassis_base.syslog.syslog")
+    def test_cpo_lookup_failure_leaves_a_usable_chassis(self, mock_syslog):
+        """A failed CPO lookup leaves a chassis without CPO ports, and says why.
+
+        The caller still gets a chassis it can use, and the error is logged
+        so a CPO platform that came up without its CPO ports can be debugged.
+        """
+        self.mock_get_cpo_data.side_effect = ValueError(
+            "Unrecognized device_type: laser")
+
+        chassis = ChassisBase()
+
+        assert chassis.get_num_cpos() == 0
+        assert chassis.get_all_cpos() == []
+        mock_syslog.assert_called_once()
+        priority, message = mock_syslog.call_args[0]
+        assert priority == chassis_base.syslog.LOG_ERR
+        assert "no CPO ports" in message
+        assert "Unrecognized device_type: laser" in message
 
     def test_cpo_data_base_class_not_implemented(self):
         self.mock_get_cpo_data.return_value = {"devices": {}, "interfaces": {}}

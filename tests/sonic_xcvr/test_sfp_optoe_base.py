@@ -7,6 +7,7 @@ from sonic_platform_base.sonic_xcvr.sfp_optoe_base import SfpOptoeBase
 from sonic_platform_base.sonic_xcvr.optoe_eeprom_rw import SFP_OPTOE_UPPER_PAGE0_OFFSET, SFP_OPTOE_PAGE_SELECT_OFFSET
 from sonic_platform_base.sonic_xcvr.api.public.c_cmis import CCmisApi
 from sonic_platform_base.sonic_xcvr.api.public.cmis import CmisApi
+from sonic_platform_base.sonic_xcvr.api.innolight.fr_800g import CmisFr800gApi
 from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.c_cmis import CCmisMemMap
 from sonic_platform_base.sonic_xcvr.xcvr_eeprom import XcvrEeprom 
 from sonic_platform_base.sonic_xcvr.codes.public.cmis import CmisCodes 
@@ -377,3 +378,43 @@ class TestSfpOptoeBase(object):
         result = SfpOptoeBase().write_eeprom(0, 1, bytearray([0x00]))
 
         assert result is False
+
+
+@pytest.mark.parametrize("vendor,part", [
+    ("INNOLIGHT", "T-DL8CNT-NCI"),
+    ("QUALIFIED", "REGISTER-OPTIC"),
+])
+@pytest.mark.parametrize("missing_offset", [None, 129, 148])
+def test_platform_firmware_reporting(cmis_eeprom, monkeypatch, vendor, part, missing_offset):
+    data, reader, writer = cmis_eeprom
+    data[129:145] = vendor.encode().ljust(16, b" ")
+    data[148:164] = part.encode().ljust(16, b" ")
+    monkeypatch.setattr(SfpOptoeBase, "read_eeprom", reader)
+    monkeypatch.setattr(SfpOptoeBase, "write_eeprom", writer)
+    entries = {"QUALIFIED": ("REGISTER-OPTIC",)}
+    sfp = SfpOptoeBase(register_fw_modules=entries)
+    assert SfpOptoeBase(1, register_fw_modules=entries).bank == 1
+    reader.assert_not_called()
+    if missing_offset is not None:
+        reader.side_effect = lambda offset, size: (
+            None if offset == missing_offset else data[offset:offset + size])
+        assert sfp.get_xcvr_api() is None
+        reader.side_effect = lambda offset, size: data[offset:offset + size]
+    with patch.object(CmisApi, "is_cdb_supported", return_value=True), patch.object(
+            CmisApi, "get_module_fw_info", return_value={
+                "status": True, "result": (0, 0, 0, 0, 0, 0, 0, 0, "3.2.1", "2.1.0")}) as query:
+        api = sfp.get_xcvr_api()
+        assert type(api) is CmisFr800gApi
+        assert sfp.get_transceiver_info_firmware_versions() == {
+            "active_firmware": "172.133.0", "inactive_firmware": "171.132.0"}
+        query.assert_not_called()
+        reader.reset_mock()
+        data[148:164] = b"OTHER".ljust(16, b" ")
+        assert sfp.get_xcvr_api() is api
+        reader.assert_not_called()
+        sfp.remove_xcvr_api()
+        assert type(sfp.get_xcvr_api()) is CmisApi
+        assert sfp.get_transceiver_info_firmware_versions() == {
+            "active_firmware": "3.2.1", "inactive_firmware": "2.1.0"}
+        query.assert_called_once_with()
+    writer.assert_not_called()

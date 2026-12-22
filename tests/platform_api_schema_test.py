@@ -25,8 +25,8 @@ HEADER = '''
 from typing import Annotated, ClassVar, Literal, Optional
 
 from .meta import (
-    Calls, EscapeHatch, Flatten, FlattenSource, From, Key, Observed, On, Parent,
-    ParentKey, ReadIf, RowError, Snapshot, Unguarded, Unsupported, Via,
+    Calls, EscapeHatch, Flatten, FlattenSource, From, Key, Narrowed, Observed, On, Parent,
+    ParentKey, ReadIf, RowError, Snapshot, Unguarded, Unsupported, Via, WithName,
     platform_method,
 )
 from .types import Celsius, DeviceKey
@@ -93,6 +93,35 @@ def test_a_well_formed_declaration_parses(tmp_path):
     assert [r.name for r in model.rows] == ['Foo']
     assert [m.name for m in model.methods] == ['get_foos']
     assert [e.name for e in model.enums] == ['Colour']
+
+
+def test_an_indexed_source_needs_the_declared_snapshot_parameter(tmp_path):
+    row = GOOD_ROW.replace('parent_default="chassis 1"',
+                           'indices="indices", parent_default="chassis 1"')
+    refuses(tmp_path, row + GOOD_API, 'snapshot parameter of type list[Index]')
+    api = GOOD_API.replace('get_foos(self)', 'get_foos(self, indices: list[Index])')
+    parse(tmp_path, row + api)
+
+
+def test_a_physical_index_column_needs_an_indexed_source(tmp_path):
+    row = GOOD_ROW.replace('parent_default="chassis 1"',
+                           'sets=(("heat", "@index"),), parent_default="chassis 1"')
+    refuses(tmp_path, row + GOOD_API, '"@index" needs an indices source')
+
+
+def test_a_json_result_requires_a_typed_schema_followup(tmp_path):
+    body = '''
+class PlatformApi:
+    @platform_method(EscapeHatch(reason="Vendor-specific data"))
+    def read_json(self) -> Json: ...
+'''
+    refuses(tmp_path, body, 'typed-schema follow-ups in DEFERRED_JSON')
+    tracked = '''
+DEFERRED_JSON: tuple[tuple[str, str], ...] = (("read_json", "typed vendor data"),)
+'''
+    parse(tmp_path, body + tracked)
+    refuses(tmp_path, body.replace('-> Json', '-> str') + tracked,
+            'read_json must name a Json method')
 
 
 def test_a_row_with_no_order_and_nothing_returning_it_is_refused(tmp_path):
@@ -618,3 +647,49 @@ def test_a_fallback_name_naming_what_not_every_source_sets_is_refused(
 ])
 def test_the_python_spelling_maps_to_the_rust_one(py, rust):
     assert rust_type(py, {'LedColor'}) == rust
+
+
+
+def test_conditional_reads_can_require_multiple_earlier_values(tmp_path):
+    body = GUARDED_ROW.replace('ReadIf("heat")',
+                              'ReadIf("heat", all_of=(("heat", 21.0),))')
+    fields = {f.name: f for f in parse(tmp_path, body + GUARDED_API).rows[0].fields}
+    assert fields['limit'].read_if_all == (("heat", 21.0),)
+
+
+@pytest.mark.parametrize('condition,fragment', [
+    ('(("later", True),)', "names no column read before it"),
+    ('(("heat",),)', "requires (column, literal) pairs"),
+    ('((3, True),)', "requires (column, literal) pairs"),
+])
+def test_invalid_additional_read_conditions_are_rejected(tmp_path, condition, fragment):
+    body = GUARDED_ROW.replace('ReadIf("heat")', 'ReadIf("heat", all_of=' + condition + ')')
+    refuses(tmp_path, body + GUARDED_API, fragment)
+
+
+def test_preserve_none_cannot_silently_disable_narrowed_calls(tmp_path):
+    body = GOOD_ROW.replace('From("ThermalBase.get_temperature")',
+                            'From("ThermalBase.get_temperature"), Narrowed(), '
+                            'Unsupported(on="default", default=0.0, preserve_none=True)')
+    refuses(tmp_path, body + GOOD_API, 'preserve_none cannot be combined with Narrowed()')
+
+
+@pytest.mark.parametrize('annotation', [
+    'int, From("DeviceBase.get_name", as_text=True)',
+    'str, From("DeviceBase.get_child.get_name", as_text=True)',
+    'str, From("DeviceBase.get_name", at=0, as_text=True)',
+])
+def test_as_text_requires_a_direct_string_column(tmp_path, annotation):
+    body = GOOD_ROW.replace('str, From("DeviceBase.get_name")', annotation)
+    refuses(tmp_path, body + GOOD_API, 'as_text requires a direct string column')
+
+
+@pytest.mark.parametrize('modifier', [
+    'Narrowed()', 'WithName()', 'Unsupported(on="default", default="unknown", preserve_none=True)',
+])
+@pytest.mark.parametrize('from_first', [True, False])
+def test_as_text_rejects_incompatible_getter_modifiers_in_either_order(tmp_path, modifier, from_first):
+    getter = 'From("DeviceBase.get_name", as_text=True)'
+    metadata = (getter, modifier) if from_first else (modifier, getter)
+    body = GOOD_ROW.replace('From("DeviceBase.get_name")', ', '.join(metadata))
+    refuses(tmp_path, body + GOOD_API, 'as_text cannot be combined with')

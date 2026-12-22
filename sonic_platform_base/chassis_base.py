@@ -5,7 +5,10 @@
     to interact with a chassis device in SONiC.
 """
 
+import os
+import subprocess
 import sys
+import syslog
 try:
     from sonic_py_common import device_info
 except ImportError:
@@ -97,8 +100,18 @@ class ChassisBase(device_base.DeviceBase):
         self._sed_mgmt = None
 
         # On platforms that provide a cpo.json file, populate self._cpo_list
-        # based on the device topology described in that file
-        cpo_data = device_info.get_cpo_data() if device_info else None
+        # based on the device topology described in that file. A lookup that
+        # fails leaves a chassis without CPO ports rather than no chassis at
+        # all, and is logged because on a CPO platform most port handling then
+        # stops working. Building from a topology that was found is left to
+        # fail loudly, since on a CPO platform that is a real fault.
+        try:
+            cpo_data = device_info.get_cpo_data() if device_info else None
+        except Exception as e:
+            syslog.syslog(syslog.LOG_ERR,
+                          "Failed to read the CPO topology, the chassis has no "
+                          "CPO ports: {!r}".format(e))
+            cpo_data = None
         if cpo_data:
             self.construct_cpo_devices(cpo_data)
 
@@ -951,6 +964,45 @@ class ChassisBase(device_base.DeviceBase):
             specified.
         """
         raise NotImplementedError
+
+    ##############################################
+    # BMC interface methods
+    ##############################################
+
+    def get_bmc_if_link_status(self):
+        """
+        Checks BMC USB interface link state (sysfs) and peer reachability (ping).
+        Vendors may override with a platform-specific signal.
+
+        Returns:
+            tuple: (link_state: bool, message: str)
+        """
+        if not device_info or not (device_info.is_switch_host() or device_info.is_switch_bmc()):
+            return (False, "Platform does not support BMC")
+
+        bmc_data = device_info.get_bmc_data() or {}
+        iface = bmc_data.get('bmc_if_name')
+        peer_ip = bmc_data.get('bmc_addr' if device_info.is_switch_host() else 'bmc_if_addr')
+        if not iface or not peer_ip:
+            return (False, "BMC interface not configured in bmc.json")
+
+        try:
+            with open('/sys/class/net/{}/operstate'.format(iface)) as f:
+                if f.read().strip() != 'up':
+                    return (False, '{} link is down'.format(iface))
+        except (IOError, OSError):
+            return (False, '{} interface not found'.format(iface))
+
+        try:
+            rc = subprocess.run(
+                ['ping', '-c', '1', '-W', '3', '-I', iface, peer_ip],
+                capture_output=True, timeout=10).returncode
+        except Exception:
+            rc = 1
+        if rc != 0:
+            return (False, '{} peer {} unreachable'.format(iface, peer_ip))
+
+        return (True, '')
 
     ##############################################
     # Other methods

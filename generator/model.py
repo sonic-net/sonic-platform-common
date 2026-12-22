@@ -17,6 +17,8 @@ from typing import Any, Optional
 # Python spelling -> Rust spelling, for the leaf types the facade uses.
 SCALARS = {
     'str': 'String',
+    'Json': 'String',
+    'bytes': 'Vec<u8>',
     'bool': 'bool',
     'float': 'f64',
     'int': 'i64',
@@ -65,6 +67,7 @@ class FieldSpec:
     optional: bool
     from_: Optional[str] = None       # 'ThermalBase.get_temperature'
     at: Optional[int] = None          # slot of a tuple return
+    as_text: bool = False             # keep the Python str() spelling for publication
     is_parent: bool = False           # filled by the flatten plan, not by a call
     is_key: bool = False              # the row's DeviceKey, built by the traversal
     is_parent_key: bool = False       # the parent's DeviceKey, None for the chassis
@@ -77,9 +80,11 @@ class FieldSpec:
     read_if: Optional[str] = None     # read only when this earlier column has a value
     read_if_truthy: bool = False      # ... is truthy, Python's `if column:`
     read_if_absorbing: bool = True    # ... and also when the row is read absorbing
+    read_if_all: tuple = ()           # additional (earlier column, literal value) conditions
     row_error: Optional[str] = None   # 'str' | 'repr' | 'column': what went wrong reading the row
     secret: bool = False              # never printed by repr / Debug
     unsupported_on: str = 'none'      # none | default
+    preserve_none: bool = False       # default only an unsupported getter, not a None reading
     col_bit: Optional[int] = None     # bit in the row's column set, if projected
     default: Any = None
     doc: str = ''
@@ -107,6 +112,7 @@ class SourceSpec:
     """One place a row type is collected from."""
 
     from_: str = ''
+    indices: Optional[str] = None     # snapshot parameter naming physical indices
     mapping: str = ''
     provider: str = ''
     via: tuple = ()
@@ -155,6 +161,7 @@ class RowSpec:
     singleton: bool = False   # the chassis is the device; nothing to flatten
     nested: bool = False      # appears only as a column of another row
     referenced: bool = False  # returned by a method, e.g. an escape hatch
+    serialized: bool = False  # addressed calls share a per-device lock
 
     @property
     def snake(self) -> str:
@@ -173,6 +180,7 @@ class MethodSpec:
     calls_at: Optional[int] = None               # slot of a tuple return
     calls_ints: tuple = ()                       # bool parameters passed on as 1 / 0
     pass_key: bool = False                       # the locator is also arg 0
+    on_row: Optional[str] = None                 # the row On() names
     singleton: bool = False                      # returns one row, not a list
     projected: bool = False                       # caller picks the columns
     skippable: bool = False                       # caller names rows to read in part
@@ -180,6 +188,8 @@ class MethodSpec:
     absorbs: bool = False                         # a getter's exception costs one column
     absorbable: bool = False                      # the caller says, per call: `absorb`
     escape_reason: str = ''
+    columns: tuple = ()
+    detail_columns: tuple = ()
     reaches: tuple = ()
     doc: str = ''
 
@@ -203,6 +213,7 @@ class Model:
     enums: list = field(default_factory=list)
     omitted: tuple = ()   # ((base-class path, reason), ...)
     deferred: tuple = ()  # ((base-class path, reason), ...), for a later phase
+    deferred_json: tuple = ()  # ((facade method, typed schema to introduce), ...)
 
     def row(self, name):
         for r in self.rows:
