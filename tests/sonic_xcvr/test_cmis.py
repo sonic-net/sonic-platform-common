@@ -160,9 +160,25 @@ class TestCmisMemMap:
         future reader can verify the formula without redoing the arithmetic."""
         assert CmisPage.linear_offset(page, bank, offset) == expected
 
+    @pytest.mark.parametrize("api_method", ["freeze_vdm_stats", "unfreeze_vdm_stats"])
+    @pytest.mark.parametrize("raw_data", [None, bytearray()], ids=["read-failed", "empty-read"])
+    def test_vdm_freeze_request_skips_write_when_control_byte_is_unavailable(
+            self, api_method, raw_data):
+        mem_map = CmisMemMap(self.codes)
+        freeze_request = mem_map.get_field(consts.VDM_FREEZE_REQUEST)
+        reader = MagicMock(return_value=raw_data)
+        writer = MagicMock()
+        api = CmisApi(XcvrEeprom(reader, writer, mem_map))
+        reader.reset_mock()
+
+        assert getattr(api, api_method)() is False
+        reader.assert_called_once_with(freeze_request.get_offset(), 1)
+        writer.assert_not_called()
+
     @pytest.mark.parametrize("api_method, initial_value, expected_value", [
         ("freeze_vdm_stats", 0x55, 0xD5),
         ("unfreeze_vdm_stats", 0xD5, 0x55),
+        ("freeze_vdm_stats", 0x00, 0x80),
     ])
     def test_vdm_freeze_request_preserves_other_control_bits(
             self, api_method, initial_value, expected_value):
