@@ -50,12 +50,7 @@ py_wheel(
     homepage = "https://github.com/Azure/sonic-platform-common",
     license = "Apache 2.0",
     python_tag = "py3",
-    requires = [
-        "natsort",
-        "PyYAML",
-        "sonic-py-common",
-        "sonic-config-engine",
-    ],
+    requires_file = "install-requirements.txt",
     summary = "Platform-specific peripheral hardware interface APIs for SONiC",
     version = "1.0",
     deps = [":wheel_payload"],
@@ -76,6 +71,7 @@ filegroup(
     ) + [
         "LICENSE",
         "ThirdPartyLicenses.txt",
+        "install-requirements.txt",
         "pytest.ini",
         "setup.cfg",
         "setup.py",
