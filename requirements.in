@@ -1,4 +1,4 @@
-# Runtime requirements declared in setup.py, excluding SONiC-owned packages.
+# Runtime requirements in install-requirements.txt, excluding SONiC-owned packages.
 # Owner outputs are supplied by applications and the integration-test root.
 natsort==8.4.0
 PyYAML==6.0.5

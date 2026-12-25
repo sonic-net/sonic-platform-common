@@ -2,10 +2,10 @@
 
 `//:sonic_platform_common_wheel` builds `sonic_platform_common-1.0-py3-none-any.whl`
 from this repository's complete Python package payload. It uses the standard
-`rules_python` wheel rule, preserves `setup.py`'s runtime requirements, and includes
-both license files. It does not execute `setup.py`, produce a Debian package, or
-include dependencies inside the wheel. The existing Make/setuptools path remains
-available.
+`rules_python` wheel rule, reads its runtime requirements from
+`install-requirements.txt`, as `setup.py` does, and includes both license files.
+It does not execute `setup.py`, produce a Debian package, or include dependencies
+inside the wheel. The existing Make/setuptools path remains available.
 
 The CI configuration is native Linux AMD64, Debian Trixie and Python
 3.13, with Bazel 8.5.1. The wheel is pure Python; no artificial debug-symbol TAR
