@@ -63,6 +63,8 @@ EPL_MAX_PAYLOAD_SIZE = 2048
 
 CDB_MAX_ACCESS_HOLD_OFF_PERIOD = 4960 # tCDBF msec
 CDB_MAX_CAPTURE_TIME = 100 # tCDBC msec
+CDB_POLL_INTERVAL_MIN = 1 # Initial polling interval in msec
+CDB_POLL_INTERVAL_MAX = 100 # Maximum polling interval in msec
 CDB_RUN_FIRMWARE_CMD_TIMEOUT = 15000 # Delay to switch to new firmware in msec
 CDB_TIMEOUT_SAFETY_MARGIN = 5000 # Safety margin for timeouts in msec
 

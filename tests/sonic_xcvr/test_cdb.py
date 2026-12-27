@@ -650,14 +650,21 @@ class TestCdbCmdHandler:
         self.handler.read.assert_called_with(cdb_consts.CDB1_CMD_STATUS)
 
     @pytest.mark.parametrize("status", [dict(result=0), dict(busy=True, result=3)])
-    @patch('sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep')
-    def test_wait_for_cdb_status_times_out(self, mock_sleep, status):
+    def test_wait_for_cdb_status_times_out(self, status):
         self.handler.read = MagicMock(return_value=self.cdb_status(**status))
 
-        ok, _ = self.handler.wait_for_cdb_status(1000)
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch('sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic', side_effect=lambda: clock[0]), \
+             patch('sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep', side_effect=fake_sleep):
+            ok, _ = self.handler.wait_for_cdb_status(1000)
 
         assert ok is False
-        assert self.handler.read.call_count == 1000 // cdb_consts.CDB_MAX_CAPTURE_TIME
+        assert clock[0] == pytest.approx(1.0)
+        assert self.handler.read.call_count == 16
 
     # Tests for send_cmd method
     def test_send_cmd_success(self):
@@ -973,6 +980,124 @@ class TestCdbCmdHandler:
             {"blkaddr": 0x1000, "blkdata": b'\x01\x02'},
             timeout=None
         )
+
+    def test_wait_for_cdb_status_immediate_success(self):
+        """Test wait_for_cdb_status sleeps initial backoff and returns on first ready poll"""
+        ready = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1
+        }
+        self.handler.read = MagicMock(return_value=ready)
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep) as mock_sleep:
+            ret, status = self.handler.wait_for_cdb_status(timeout=1000)
+
+        assert ret is True
+        assert status == ready
+        mock_sleep.assert_called_once_with(cdb_consts.CDB_POLL_INTERVAL_MIN / 1000.0)
+
+    def test_wait_for_cdb_status_exponential_backoff_capped(self):
+        """Test polling interval doubles each busy retry and caps at CDB_POLL_INTERVAL_MAX"""
+        busy = {
+            cdb_consts.CDB1_IS_BUSY: True,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x3
+        }
+        ready = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1
+        }
+        self.handler.read = MagicMock(side_effect=[busy] * 8 + [ready])
+
+        clock = [0.0]
+        sleeps = []
+
+        def fake_sleep(secs):
+            sleeps.append(round(secs * 1000.0, 3))
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep):
+            ret, status = self.handler.wait_for_cdb_status(timeout=5000)
+
+        assert ret is True
+        assert status == ready
+        assert sleeps == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 100.0, 100.0]
+
+    def test_wait_for_cdb_status_failed_returns_early(self):
+        """Test wait_for_cdb_status returns [True, status] immediately when command fails"""
+        failed = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: True,
+            cdb_consts.CDB1_STATUS: 0x2
+        }
+        self.handler.read = MagicMock(return_value=failed)
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep) as mock_sleep:
+            ret, status = self.handler.wait_for_cdb_status(timeout=1000)
+
+        assert ret is True
+        assert status == failed
+        mock_sleep.assert_called_once_with(0.001)
+
+    def test_wait_for_cdb_status_timeout_clamps_last_sleep(self):
+        """Test wait_for_cdb_status clamps final sleep to remaining time and returns [False, status]"""
+        busy = {
+            cdb_consts.CDB1_IS_BUSY: True,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1
+        }
+        self.handler.read = MagicMock(return_value=busy)
+
+        clock = [0.0]
+        sleeps = []
+
+        def fake_sleep(secs):
+            sleeps.append(round(secs * 1000.0, 3))
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep):
+            ret, status = self.handler.wait_for_cdb_status(timeout=10)
+
+        assert ret is False
+        assert status == busy
+        assert sleeps == [1.0, 2.0, 4.0, 3.0]
+
+    def test_wait_for_cdb_status_none_until_timeout(self):
+        """Test wait_for_cdb_status retries when read returns None and times out cleanly"""
+        self.handler.read = MagicMock(return_value=None)
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep):
+            ret, status = self.handler.wait_for_cdb_status(timeout=5)
+
+        assert ret is False
+        assert status is None
+
+    def test_wait_for_cdb_status_invalid_timeout(self):
+        """Test wait_for_cdb_status rejects non-positive timeout"""
+        with pytest.raises(AssertionError, match="Timeout must be greater than 0"):
+            self.handler.wait_for_cdb_status(timeout=0)
 
 
 class TestCdbEnterPassword:

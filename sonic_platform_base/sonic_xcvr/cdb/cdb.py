@@ -61,16 +61,22 @@ class CdbCmdHandler(XcvrEeprom):
         Returns False if failed to get the status
         True otherwise
         """
-        delay = 0
         if timeout is None:
             timeout = cdb_consts.CDB_MAX_ACCESS_HOLD_OFF_PERIOD + cdb_consts.CDB_TIMEOUT_SAFETY_MARGIN
         status = None
 
-        assert timeout > delay, "Timeout must be greater than delay"
+        assert timeout > 0, "Timeout must be greater than 0"
 
-        while (delay < timeout):
-            time.sleep(cdb_consts.CDB_MAX_CAPTURE_TIME / 1000)
-            delay += cdb_consts.CDB_MAX_CAPTURE_TIME
+        deadline = time.monotonic() + (timeout / 1000.0)
+        interval_ms = cdb_consts.CDB_POLL_INTERVAL_MIN
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return [False, status]
+
+            time.sleep(min(interval_ms / 1000.0, remaining))
+            interval_ms = min(interval_ms * 2, cdb_consts.CDB_POLL_INTERVAL_MAX)
 
             status = self.read(cdb_consts.CDB1_CMD_STATUS)
             if (status is None) or \
@@ -78,19 +84,14 @@ class CdbCmdHandler(XcvrEeprom):
                 continue
 
             if (True == status[cdb_consts.CDB1_HAS_FAILED]):
-                break
+                return [True, status]
 
             # A command result of 0 is reserved: the status is not set yet,
             # or was cleared by a module reset (e.g. Run Firmware Image).
             if status[cdb_consts.CDB1_STATUS] == 0:
                 continue
 
-            break
-
-        if delay >= timeout or status is None:
-            return [False, status]
-
-        return [True, status]
+            return [True, status]
 
     def send_cmd(self, cdb_cmd_id, payload=None, timeout=None):
         """
