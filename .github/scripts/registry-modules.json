@@ -1,0 +1,18 @@
+{
+  "sonic-platform-common": {
+    "repository": "sonic-net/sonic-platform-common",
+    "branch": "master",
+    "workflow": ".github/workflows/bazel.yml",
+    "adapter": "reviewed",
+    "architectures": [
+      "amd64",
+      "arm64"
+    ],
+    "legacy_repository": "securely1g/sonic-platform-common",
+    "mode": "native",
+    "patches": [
+      "0001-module-version.patch"
+    ],
+    "overlay": []
+  }
+}
