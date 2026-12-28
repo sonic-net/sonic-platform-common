@@ -1,11 +1,17 @@
 from __future__ import print_function
+import os
 import sys
 from setuptools import setup
 import pkg_resources
 from packaging import version
 
+# Runtime dependencies, one per line; BUILD.bazel reads the same file.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'install-requirements.txt')) as f:
+    lines = [line.partition('#')[0].strip() for line in f]
+dependencies = [line for line in lines if line]
+
 # sonic_dependencies, version requirement only supports '>='
-sonic_dependencies = ['sonic-py-common', 'sonic-config-engine']
+sonic_dependencies = [d for d in dependencies if d.startswith('sonic-')]
 
 for package in sonic_dependencies:
     try:
@@ -91,10 +97,7 @@ setup(
     # NOTE: Install also depends on sonic-config-engine for portconfig.py
     # This dependency should be eliminated by moving portconfig.py
     # functionality into sonic-py-common
-    install_requires=[
-        'natsort',
-        'PyYAML',
-    ] + sonic_dependencies,
+    install_requires=dependencies,
     setup_requires = [
         'pytest-runner',
         'wheel'
