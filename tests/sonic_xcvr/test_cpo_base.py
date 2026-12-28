@@ -8,6 +8,7 @@ from sonic_platform_base.sonic_xcvr.api.public.cmis import CmisApi
 from sonic_platform_base.sonic_xcvr.cpo.cmis import CpoCmisApi
 from sonic_platform_base.sonic_xcvr.cdb.nvidia.cpo_els_memmap import NvidiaCpoElsCdbMemMap
 from sonic_platform_base.sonic_xcvr.cdb.nvidia.cpo_oe_memmap import NvidiaCpoOeCdbMemMap
+from sonic_platform_base.sonic_xcvr.codes.nvidia.cpo_els import NvidiaCpoElsCodes
 from sonic_platform_base.sonic_xcvr.codes.nvidia.cpo_oe import NvidiaCpoOeCodes
 from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_els import NvidiaCpoElsCmisMemMap
 from sonic_platform_base.sonic_xcvr.mem_maps.nvidia.cpo_oe import NvidiaCpoOeMemMap
@@ -295,6 +296,7 @@ class TestNvidiaSpc6(object):
 
         assert isinstance(api, NvidiaCpoElsCmisApi)
         assert isinstance(api.xcvr_eeprom.mem_map, NvidiaCpoElsCmisMemMap)
+        assert api.xcvr_eeprom.mem_map.codes is NvidiaCpoElsCodes
         # The laser source is reached for firmware operations, which are the
         # CMIS CDB ones, so the api has to carry the CDB firmware surface.
         assert isinstance(api, CmisCdbFw)
