@@ -1,6 +1,6 @@
 # Keep pytest/mock aligned with the selected config-engine test lock.
 pytest==9.2.0
-mock==3.0.5
+mock==5.2.0
 pytest-cov==6.3.0
 
 # Match the facade generator and type checks in setup.py's testing extra.
