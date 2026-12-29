@@ -140,6 +140,82 @@ class TestChassisBase:
         with mock.patch('builtins.open', mock.mock_open(read_data='up\n')):
             assert chassis.get_bmc_if_link_status() == (True, '')
 
+    @mock.patch('sonic_platform_base.chassis_base.subprocess.run',
+                return_value=mock.MagicMock(returncode=0))
+    @mock.patch('sonic_py_common.device_info.is_switch_host', return_value=True)
+    @mock.patch('sonic_py_common.device_info.is_switch_bmc', return_value=False)
+    @mock.patch('sonic_py_common.device_info.get_bmc_data',
+                return_value={'bmc_if_name': 'usb0', 'bmc_addr': '169.254.100.1'})
+    def test_bmc_if_link_status_unknown_operstate_carrier_up_ping_ok(self, _m1, _m2, _m3, mock_run):
+        chassis = ChassisBase()
+        files = {
+            '/sys/class/net/usb0/operstate': 'unknown\n',
+            '/sys/class/net/usb0/carrier': '1\n',
+        }
+
+        def fake_open(path, *args, **kwargs):
+            return mock.mock_open(read_data=files[path])()
+
+        with mock.patch('builtins.open', side_effect=fake_open):
+            assert chassis.get_bmc_if_link_status() == (True, '')
+        mock_run.assert_called_once()
+
+    @mock.patch('sonic_platform_base.chassis_base.subprocess.run',
+                return_value=mock.MagicMock(returncode=1))
+    @mock.patch('sonic_py_common.device_info.is_switch_host', return_value=True)
+    @mock.patch('sonic_py_common.device_info.is_switch_bmc', return_value=False)
+    @mock.patch('sonic_py_common.device_info.get_bmc_data',
+                return_value={'bmc_if_name': 'usb0', 'bmc_addr': '169.254.100.1'})
+    def test_bmc_if_link_status_unknown_operstate_carrier_up_ping_fail(self, _m1, _m2, _m3, mock_run):
+        chassis = ChassisBase()
+        files = {
+            '/sys/class/net/usb0/operstate': 'unknown\n',
+            '/sys/class/net/usb0/carrier': '1\n',
+        }
+
+        def fake_open(path, *args, **kwargs):
+            return mock.mock_open(read_data=files[path])()
+
+        with mock.patch('builtins.open', side_effect=fake_open):
+            assert chassis.get_bmc_if_link_status() == (False, 'usb0 peer 169.254.100.1 unreachable')
+        mock_run.assert_called_once()
+
+    @mock.patch('sonic_platform_base.chassis_base.subprocess.run')
+    @mock.patch('sonic_py_common.device_info.is_switch_host', return_value=True)
+    @mock.patch('sonic_py_common.device_info.is_switch_bmc', return_value=False)
+    @mock.patch('sonic_py_common.device_info.get_bmc_data',
+                return_value={'bmc_if_name': 'usb0', 'bmc_addr': '169.254.100.1'})
+    def test_bmc_if_link_status_unknown_operstate_carrier_down(self, _m1, _m2, _m3, mock_run):
+        chassis = ChassisBase()
+        files = {
+            '/sys/class/net/usb0/operstate': 'unknown\n',
+            '/sys/class/net/usb0/carrier': '0\n',
+        }
+
+        def fake_open(path, *args, **kwargs):
+            return mock.mock_open(read_data=files[path])()
+
+        with mock.patch('builtins.open', side_effect=fake_open):
+            assert chassis.get_bmc_if_link_status() == (False, 'usb0 link is down')
+        mock_run.assert_not_called()
+
+    @mock.patch('sonic_platform_base.chassis_base.subprocess.run')
+    @mock.patch('sonic_py_common.device_info.is_switch_host', return_value=True)
+    @mock.patch('sonic_py_common.device_info.is_switch_bmc', return_value=False)
+    @mock.patch('sonic_py_common.device_info.get_bmc_data',
+                return_value={'bmc_if_name': 'usb0', 'bmc_addr': '169.254.100.1'})
+    def test_bmc_if_link_status_unknown_operstate_carrier_oserror(self, _m1, _m2, _m3, mock_run):
+        chassis = ChassisBase()
+
+        def fake_open(path, *args, **kwargs):
+            if path == '/sys/class/net/usb0/operstate':
+                return mock.mock_open(read_data='unknown\n')()
+            raise OSError("carrier unavailable")
+
+        with mock.patch('builtins.open', side_effect=fake_open):
+            assert chassis.get_bmc_if_link_status() == (False, 'usb0 link is down')
+        mock_run.assert_not_called()
+
     def test_smartswitch(self):
         chassis = ChassisBase()
         assert(chassis.is_smartswitch() == False)
