@@ -480,7 +480,7 @@ class BaillyApi(CmisApi):
         Returns:
             bytearray: raw register bytes for all lanes, None on failure
         """
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             log_error("_get_all_application_raw: flat memory, no lane datapath page")
             return None
 

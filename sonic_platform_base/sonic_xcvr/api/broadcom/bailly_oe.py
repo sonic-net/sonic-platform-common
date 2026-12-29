@@ -74,7 +74,7 @@ class BaillyOeApi(CpoCmisApi):
 
     def get_active_apsel_hostlane(self):
         # A configured AppSel 0 is not supported by Bailly's active-AppSel report.
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return {"ActiveAppSelLane{}".format(lane + 1): 0 for lane in range(self.NUM_CHANNELS)}
         raw = self._get_all_application_raw()
         if raw is None:
@@ -146,7 +146,7 @@ class BaillyOeApi(CpoCmisApi):
         Returns:
             bytearray: raw register bytes for all lanes, None on failure
         """
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             log_error("_get_all_application_raw: flat memory, no lane datapath page")
             return None
 
@@ -249,7 +249,7 @@ class BaillyOeApi(CpoCmisApi):
                 appl_code, channel))
             return False
 
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return False
         start_offset, size = self._get_appl_sel_block()
         if start_offset is None:

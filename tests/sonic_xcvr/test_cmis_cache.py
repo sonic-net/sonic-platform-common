@@ -216,3 +216,184 @@ class TestCacheDisabled:
         assert first == {}
         assert second == {}
         assert self.api.xcvr_eeprom.read.call_count == 2
+
+
+class TestFlatMemoryTransientFailureCache:
+    def setup_method(self):
+        CmisApi.set_cache_enabled(True)
+        self.eeprom = MagicMock()
+        self.eeprom.read.return_value = None
+        self.api = CmisApi(self.eeprom)
+        self.eeprom.read.reset_mock()
+
+    def test_init_and_flat_memory_caching(self):
+        init_eeprom = MagicMock(read=MagicMock(side_effect=[None, None, False, True]))
+        api = CmisApi(init_eeprom)
+        assert init_eeprom.read.call_count == 1
+        assert api._vdm is CmisApi._VDM_UNSET
+        assert api.is_flat_memory() is None
+        assert api.is_flat_memory() is False
+        assert api.is_flat_memory() is False
+        assert init_eeprom.read.call_count == 3
+
+        flat_api = CmisApi(MagicMock(read=MagicMock(side_effect=[True, False])))
+        assert flat_api.is_flat_memory() is True
+        assert flat_api.is_flat_memory() is True
+        assert flat_api.xcvr_eeprom.read.call_count == 1
+
+        paged_api = CmisApi(MagicMock(read=MagicMock(side_effect=[False, True])))
+        assert paged_api.is_flat_memory() is False
+        assert paged_api.vdm is not None
+        assert paged_api.xcvr_eeprom.read.call_count == 1
+
+    def test_transient_none_flat_memory_guards_do_not_read_paged_fields(self):
+        self.eeprom.read.return_value = None
+        assert self.api.get_temperature_support() is False
+        assert self.api.get_voltage_support() is False
+        assert self.api.get_transceiver_thresholds_support() is False
+        assert self.api.get_max_supported_banks() == 0
+        assert self.api.get_lpmode() is False
+        assert self.api.get_module_inactive_firmware() == 'N/A'
+        assert all(
+            c.args == (consts.FLAT_MEM_FIELD,)
+            for c in self.eeprom.read.call_args_list
+        )
+
+    def test_vdm_lazy_init_and_flat_memory_behavior(self):
+        self.eeprom.read.side_effect = [None, None, False]
+        assert self.api.vdm is None
+        assert self.api.is_vdm_statistic_supported() is None
+        vdm_first = self.api.vdm
+        assert vdm_first is not None and self.api.vdm is vdm_first
+        vdm_first.is_vdm_statistic_supported = MagicMock(return_value=True)
+        assert self.api.is_vdm_statistic_supported() is True
+        assert self.api.is_vdm_statistic_supported() is True
+        vdm_first.is_vdm_statistic_supported.assert_called_once()
+
+        flat_api = CmisApi(MagicMock(read=MagicMock(side_effect=[True, False])))
+        flat_api.set_cache_enabled(True)
+        assert flat_api.vdm is None
+        assert flat_api.is_transceiver_vdm_supported() is False
+        assert flat_api.is_vdm_statistic_supported() is False
+        assert flat_api.xcvr_eeprom.read.call_count == 1
+
+    @pytest.mark.parametrize("method_name, fields, expected", [
+        ("get_rx_los_support", {consts.RX_LOS_SUPPORT: True}, True),
+        ("get_tx_cdr_lol_support", {consts.TX_CDR_LOL_SUPPORT_FIELD: True}, True),
+        ("get_rx_cdr_lol_support", {consts.RX_CDR_LOL_SUPPORT_FIELD: True}, True),
+        ("get_tx_bias_support", {consts.TX_BIAS_SUPPORT_FIELD: True}, True),
+        ("get_tx_power_support", {consts.TX_POWER_SUPPORT_FIELD: True}, True),
+        ("get_rx_power_support", {consts.RX_POWER_SUPPORT_FIELD: True}, True),
+        ("get_tx_fault_support", {consts.TX_FAULT_SUPPORT_FIELD: True}, True),
+        ("get_tx_los_support", {consts.TX_LOS_SUPPORT_FIELD: True}, True),
+        ("get_tx_disable_support", {consts.TX_DISABLE_SUPPORT_FIELD: True}, True),
+        ("get_rx_disable_support", {consts.RX_DISABLE_SUPPORT_FIELD: True}, True),
+        ("get_tx_adaptive_eq_fail_flag_supported", {consts.TX_ADAPTIVE_INPUT_EQ_FAIL_FLAG_SUPPORTED: True}, True),
+        ("is_cdb_supported", {consts.CDB_SUPPORT: 1}, True),
+        ("is_transceiver_vdm_supported", {consts.VDM_SUPPORTED: True}, True),
+        ("get_module_hardware_revision", {consts.HW_MAJOR_REV: 2, consts.HW_MINOR_REV: 1}, "2.1"),
+        ("get_host_electrical_interface", {consts.HOST_ELECTRICAL_INTERFACE: "400GAUI-8 C2M (Annex 120E)"}, "400GAUI-8 C2M (Annex 120E)"),
+    ])
+    def test_cached_getters_recover_after_transient_flat_mem_failure(self, method_name, fields, expected):
+        flat_responses = iter([None, False])
+        self.eeprom.read.side_effect = lambda f: next(flat_responses) if f == consts.FLAT_MEM_FIELD else fields.get(f)
+        getter = getattr(self.api, method_name)
+        assert getter() is None
+        assert getter() == expected
+        assert getter() == expected
+        assert self.eeprom.read.call_count == 2 + len(fields)
+
+    def test_get_application_advertisement_recovers_after_transient_failure(self):
+        prefix = consts.MODULE_MEDIA_INTERFACE_850NM
+        app = lambda idx, lanes: {
+            f"{consts.HOST_ELECTRICAL_INTERFACE}_{idx}": f"iface{idx}",
+            f"{prefix}_{idx}": f"mod{idx}",
+            f"{consts.MEDIA_LANE_COUNT}_{idx}": lanes,
+            f"{consts.HOST_LANE_COUNT}_{idx}": lanes,
+            f"{consts.HOST_LANE_ASSIGNMENT_OPTION}_{idx}": 1,
+            f"{consts.MEDIA_LANE_ASSIGNMENT_OPTION}_{idx}": 1,
+        }
+        flat_responses = iter([None, False])
+        field_map = {
+            consts.APPLS_ADVT_FIELD: app(1, 4),
+            consts.APPLS_ADVT_FIELD_PAGE01: app(9, 8),
+            consts.MEDIA_TYPE_FIELD: Sff8024.MODULE_MEDIA_TYPE[1],
+        }
+        self.eeprom.read.side_effect = lambda f: next(flat_responses) if f == consts.FLAT_MEM_FIELD else (
+            dict(field_map[f]) if isinstance(field_map.get(f), dict) else field_map.get(f)
+        )
+        assert self.api.get_application_advertisement() == {}
+        advt = self.api.get_application_advertisement()
+        assert 1 in advt and 9 in advt
+        assert self.api.get_application_advertisement() == advt
+
+    @pytest.mark.parametrize("method_name, field, raw_value, expected", [
+        ("get_datapath_init_duration", consts.DP_PATH_INIT_DURATION, "500", 5000.0),
+        ("get_datapath_deinit_duration", consts.DP_PATH_DEINIT_DURATION, "50", 50.0),
+        ("get_datapath_tx_turnon_duration", consts.DP_TX_TURNON_DURATION, "8", 8.0),
+        ("get_datapath_tx_turnoff_duration", consts.DP_TX_TURNOFF_DURATION, "6", 6.0),
+        ("get_module_pwr_up_duration", consts.MODULE_PWRUP_DURATION, "8", 8.0),
+        ("get_module_pwr_down_duration", consts.MODULE_PWRDN_DURATION, "5000", 5000.0),
+    ])
+    def test_duration_getters_recover_and_cache(self, method_name, field, raw_value, expected):
+        flat_responses = iter([None, False])
+        self.eeprom.read.side_effect = (
+            lambda f: next(flat_responses) if f == consts.FLAT_MEM_FIELD else (raw_value if f == field else None)
+        )
+        getter = getattr(self.api, method_name)
+        assert getter() == 0
+        assert getter() == expected
+        assert getter() == expected
+        assert self.eeprom.read.call_count == 3
+
+        flat_eeprom = MagicMock(read=MagicMock(side_effect=[True, False]))
+        flat_api = CmisApi(flat_eeprom)
+        flat_api.set_cache_enabled(True)
+        flat_getter = getattr(flat_api, method_name)
+        assert flat_getter() == 0
+        assert flat_getter() == 0
+        assert flat_eeprom.read.call_count == 1
+
+    @pytest.mark.parametrize("method_name", [
+        "is_transceiver_vdm_supported",
+        "is_vdm_statistic_supported",
+    ])
+    def test_vdm_support_concurrent_first_access_race(self, method_name):
+        # Simulate caller A reading FLAT_MEM_FIELD -> None while caller B concurrently
+        # initializes self._vdm to CmisVdmApi before caller A finishes.
+        flat_calls = 0
+
+        def read_side_effect(field):
+            nonlocal flat_calls
+            if field == consts.FLAT_MEM_FIELD:
+                flat_calls += 1
+                if flat_calls == 1:
+                    # Interleaved caller B observes paged module and initializes _vdm
+                    assert self.api.vdm is not None
+                    return None
+                return False
+            if field == consts.VDM_SUPPORTED:
+                return True
+            return None
+
+        self.eeprom.read.side_effect = read_side_effect
+        getter = getattr(self.api, method_name)
+
+        # Caller A must return None (not cached) instead of latching False
+        assert getter() is None
+        vdm = self.api.vdm
+        assert vdm is not None
+        if method_name == "is_vdm_statistic_supported":
+            vdm.is_vdm_statistic_supported = MagicMock(return_value=True)
+
+        # Subsequent call computes and caches the paged VDM support value
+        assert getter() is True
+        assert getter() is True
+        if method_name == "is_vdm_statistic_supported":
+            vdm.is_vdm_statistic_supported.assert_called_once()
+        else:
+            vdm_supported_reads = [
+                c for c in self.eeprom.read.call_args_list
+                if c.args == (consts.VDM_SUPPORTED,)
+            ]
+            assert len(vdm_supported_reads) == 1

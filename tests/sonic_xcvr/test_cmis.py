@@ -623,13 +623,17 @@ class TestCmis(object):
             assert result == expected
 
     @pytest.mark.parametrize("mock_response, expected", [
-        (False, False)
+        (False, False),
+        (True, True),
+        (None, None),
     ])
     def test_is_flat_memory(self, mock_response, expected):
+        self.api.__dict__.pop('is_flat_memory', None)
+        self.api.__dict__.pop('_is_flat_memory_cache', None)
         self.api.xcvr_eeprom.read = MagicMock()
         self.api.xcvr_eeprom.read.return_value = mock_response
         result = self.api.is_flat_memory()
-        assert result == expected
+        assert result is expected
 
     @pytest.mark.parametrize("mock_response, expected", [
         (False, True)
@@ -1158,7 +1162,8 @@ class TestCmis(object):
     def test_get_host_electrical_interface(self, mock_response, expected):
         self.api.xcvr_eeprom.read = MagicMock()
         self.api.xcvr_eeprom.read.return_value = mock_response
-        result = self.api.get_host_electrical_interface()
+        with patch.object(self.api, 'is_flat_memory', return_value=False):
+            result = self.api.get_host_electrical_interface()
         assert result == expected
 
     @pytest.mark.parametrize("mock_response1, mock_response2, expected", [
@@ -3860,7 +3865,8 @@ class TestCmis(object):
             },
             Sff8024.MODULE_MEDIA_TYPE[2]
         ]
-        result = self.api.get_application_advertisement()
+        with patch.object(self.api, 'is_flat_memory', return_value=True):
+            result = self.api.get_application_advertisement()
 
         assert len(result) == 1
         assert result[1]['host_electrical_interface_id'] == '400GAUI-8 C2M (Annex 120E)'
@@ -3964,7 +3970,8 @@ class TestCmis(object):
             Sff8024.MODULE_MEDIA_TYPE[2],
             Sff8024.MODULE_MEDIA_TYPE[2]
         ]
-        result = self.api.get_application_advertisement()
+        with patch.object(self.api, 'is_flat_memory', return_value=True):
+            result = self.api.get_application_advertisement()
 
         assert len(result) == 3
 

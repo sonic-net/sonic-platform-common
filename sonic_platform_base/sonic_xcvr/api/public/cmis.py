@@ -18,7 +18,10 @@ from .cmisVDM import CmisVdmApi
 import time
 import copy
 from collections import defaultdict
-from ...utils.cache import read_only_cached_api_return
+from ...utils.cache import (
+    read_only_cached_api_return,
+    read_only_cached_paged_memory_api,
+)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -136,12 +139,34 @@ class CmisApi(CmisCdbFw, XcvrApi):
         """
         cls.cache_enabled = bool(enabled)
 
+    _VDM_UNSET = object()
+
     def __init__(self, xcvr_eeprom, init_cdb_fw_handler=False):
         super(CmisApi, self).__init__(xcvr_eeprom)
-        self.vdm = CmisVdmApi(xcvr_eeprom) if not self.is_flat_memory() else None
+        self._vdm = self._VDM_UNSET
         self._init_cdb_fw_handler = init_cdb_fw_handler
         self._cdb_fw_hdlr = None
         self._cdb_mem_map = CdbMemMap(CdbCodes) if init_cdb_fw_handler else None
+        self._resolve_vdm()
+
+    def _resolve_vdm(self):
+        vdm = self._vdm
+        if vdm is self._VDM_UNSET:
+            flat = self.is_flat_memory()
+            if flat is None:
+                return self._VDM_UNSET
+            vdm = None if flat else CmisVdmApi(self.xcvr_eeprom)
+            self._vdm = vdm
+        return vdm
+
+    @property
+    def vdm(self):
+        vdm = self._resolve_vdm()
+        return None if vdm is self._VDM_UNSET else vdm
+
+    @vdm.setter
+    def vdm(self, value):
+        self._vdm = value
 
     def _get_vdm_key_to_db_prefix_map(self):
         return CMIS_VDM_KEY_TO_DB_PREFIX_KEY_MAP
@@ -149,7 +174,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
     def get_max_supported_banks(self):
         """Returns max supported banks"""
 
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return 0
         
         return self.xcvr_eeprom.read(consts.BANKS_SUPPORTED_FIELD)
@@ -303,13 +328,11 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         return self.xcvr_eeprom.read(consts.CONNECTOR_FIELD)
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default='0.0')
     def get_module_hardware_revision(self):
         '''
         This function returns the module hardware revision
         '''
-        if self.is_flat_memory():
-            return '0.0'
         hw_major_rev = self.xcvr_eeprom.read(consts.HW_MAJOR_REV)
         hw_minor_rev = self.xcvr_eeprom.read(consts.HW_MINOR_REV)
         hw_rev = [str(num) for num in [hw_major_rev, hw_minor_rev]]
@@ -350,7 +373,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         This function returns the inactive firmware version
         '''
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return 'N/A'
         inactive_fw_major = self.xcvr_eeprom.read(consts.INACTIVE_FW_MAJOR_REV)
         inactive_fw_minor = self.xcvr_eeprom.read(consts.INACTIVE_FW_MINOR_REV)
@@ -511,7 +534,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         except TypeError:
             pass
 
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             tx_power_flag_dict = self.get_tx_power_flag()
             if tx_power_flag_dict:
                 for lane in range(1, self.NUM_CHANNELS+1):
@@ -660,21 +683,28 @@ class CmisApi(CmisCdbFw, XcvrApi):
 
     @read_only_cached_api_return
     def is_flat_memory(self):
-        return self.xcvr_eeprom.read(consts.FLAT_MEM_FIELD) is not False
+        """
+        Determines whether the transceiver's memory map is flat or paged.
+
+        Returns:
+            True if flat memory, False if paged memory, or None if the EEPROM
+            read fails (not cached so subsequent calls retry).
+        """
+        return self.xcvr_eeprom.read(consts.FLAT_MEM_FIELD)
 
     def get_temperature_support(self):
-        return not self.is_flat_memory()
+        return self.is_flat_memory() is False
 
     def get_voltage_support(self):
-        return not self.is_flat_memory()
+        return self.is_flat_memory() is False
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_rx_los_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.RX_LOS_SUPPORT)
+        return self.xcvr_eeprom.read(consts.RX_LOS_SUPPORT)
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_cdr_lol_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_CDR_LOL_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.TX_CDR_LOL_SUPPORT_FIELD)
 
     def get_tx_cdr_lol(self):
         '''
@@ -712,9 +742,9 @@ class CmisApi(CmisCdbFw, XcvrApi):
             rx_los_final.append(bool(rx_los[key]))
         return rx_los_final
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_rx_cdr_lol_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.RX_CDR_LOL_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.RX_CDR_LOL_SUPPORT_FIELD)
 
     def get_rx_cdr_lol(self):
         '''
@@ -796,9 +826,9 @@ class CmisApi(CmisCdbFw, XcvrApi):
             rx_output_status_dict[key] = bool(value)
         return rx_output_status_dict
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_bias_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_BIAS_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.TX_BIAS_SUPPORT_FIELD)
 
     @read_only_cached_api_return
     def _get_tx_bias_scale_raw(self):
@@ -844,9 +874,9 @@ class CmisApi(CmisCdbFw, XcvrApi):
 
         return tx_power
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_power_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_POWER_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.TX_POWER_SUPPORT_FIELD)
 
     def get_rx_power(self):
         '''
@@ -865,13 +895,13 @@ class CmisApi(CmisCdbFw, XcvrApi):
 
         return rx_power
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_rx_power_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.RX_POWER_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.RX_POWER_SUPPORT_FIELD)
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_fault_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_FAULT_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.TX_FAULT_SUPPORT_FIELD)
 
     def get_tx_fault(self):
         '''
@@ -891,9 +921,9 @@ class CmisApi(CmisCdbFw, XcvrApi):
             tx_fault_final.append(bool(tx_fault[key]))
         return tx_fault_final
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_los_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_LOS_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.TX_LOS_SUPPORT_FIELD)
 
     def get_tx_los(self):
         '''
@@ -913,9 +943,9 @@ class CmisApi(CmisCdbFw, XcvrApi):
             tx_los_final.append(bool(tx_los[key]))
         return tx_los_final
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_disable_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_DISABLE_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.TX_DISABLE_SUPPORT_FIELD)
 
     def get_tx_disable(self):
         tx_disable_support = self.get_tx_disable_support()
@@ -956,9 +986,9 @@ class CmisApi(CmisCdbFw, XcvrApi):
 
         return self.xcvr_eeprom.write(consts.TX_DISABLE_FIELD, channel_state)
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_rx_disable_support(self):
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.RX_DISABLE_SUPPORT_FIELD)
+        return self.xcvr_eeprom.read(consts.RX_DISABLE_SUPPORT_FIELD)
 
     def get_rx_disable(self):
         rx_disable_support = self.get_rx_disable_support()
@@ -1026,7 +1056,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         return True
 
     def get_transceiver_thresholds_support(self):
-        return not self.is_flat_memory()
+        return self.is_flat_memory() is False
 
     @read_only_cached_api_return
     def get_lpmode_support(self):
@@ -1045,13 +1075,11 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         return self.xcvr_eeprom.read(consts.MEDIA_TYPE_FIELD)
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default='N/A')
     def get_host_electrical_interface(self):
         '''
         This function returns module host electrical interface. Table 4-5 in SFF-8024 Rev4.6
         '''
-        if self.is_flat_memory():
-            return 'N/A'
         return self.xcvr_eeprom.read(consts.HOST_ELECTRICAL_INTERFACE)
 
     @read_only_cached_api_return
@@ -1100,60 +1128,50 @@ class CmisApi(CmisCdbFw, XcvrApi):
             pass
         return False
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=0, unresolved_default=0)
     def get_datapath_init_duration(self):
         '''
         This function returns the duration of datapath init
         '''
-        if self.is_flat_memory():
-            return 0
         duration = self.xcvr_eeprom.read(consts.DP_PATH_INIT_DURATION)
         if duration is None:
             return 0
         value = float(duration)
         return value * DATAPATH_INIT_DURATION_MULTIPLIER if value <= DATAPATH_INIT_DURATION_OVERRIDE_THRESHOLD else value
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=0, unresolved_default=0)
     def get_datapath_deinit_duration(self):
         '''
         This function returns the duration of datapath deinit
         '''
-        if self.is_flat_memory():
-            return 0
         duration = self.xcvr_eeprom.read(consts.DP_PATH_DEINIT_DURATION)
         return float(duration) if duration is not None else 0
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=0, unresolved_default=0)
     def get_datapath_tx_turnon_duration(self):
         '''
         This function returns the duration of datapath tx turnon
         '''
-        if self.is_flat_memory():
-            return 0
         duration = self.xcvr_eeprom.read(consts.DP_TX_TURNON_DURATION)
         return float(duration) if duration is not None else 0
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=0, unresolved_default=0)
     def get_datapath_tx_turnoff_duration(self):
         '''
         This function returns the duration of datapath tx turnoff
         '''
-        if self.is_flat_memory():
-            return 0
         duration = self.xcvr_eeprom.read(consts.DP_TX_TURNOFF_DURATION)
         return float(duration) if duration is not None else 0
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=0, unresolved_default=0)
     def get_module_pwr_up_duration(self):
         '''
         This function returns the duration of module power up
         '''
-        if self.is_flat_memory():
-            return 0
         duration = self.xcvr_eeprom.read(consts.MODULE_PWRUP_DURATION)
         return float(duration) if duration is not None else 0
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=0, unresolved_default=0)
     def get_module_pwr_down_duration(self):
         '''
         This function returns the duration of module power down.
@@ -1164,8 +1182,6 @@ class CmisApi(CmisCdbFw, XcvrApi):
         that. If the read fails, the 3 second minimum is also advertised
         since the result is cached.
         '''
-        if self.is_flat_memory():
-            return 0
         duration = self.xcvr_eeprom.read(consts.MODULE_PWRDN_DURATION)
         if duration is None:
             return MODULE_PWRDN_DURATION_MIN_MS
@@ -1189,7 +1205,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         if appl is None:
             return self.xcvr_eeprom.read(consts.HOST_LANE_COUNT)
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return 0
         if appl <= 0:
             return 0
@@ -1200,7 +1216,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         This function returns number of media lanes for default application
         '''
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return 0
 
         if (appl <= 0):
@@ -1237,7 +1253,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         This function returns the media lane that the application is allowed to begin on
         '''
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return 'N/A'
 
         if (appl <= 0):
@@ -1250,7 +1266,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         This function returns the application select code that each host lane has
         '''
-        if (self.is_flat_memory()):
+        if self.is_flat_memory() is not False:
             return defaultdict(lambda: 'N/A')
 
         active_apsel_code = self.xcvr_eeprom.read(consts.ACTIVE_APSEL_CODE)
@@ -1308,7 +1324,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         This function returns the aux monitor types
         '''
-        result = self.xcvr_eeprom.read(consts.AUX_MON_TYPE) if not self.is_flat_memory() else None
+        result = self.xcvr_eeprom.read(consts.AUX_MON_TYPE) if self.is_flat_memory() is False else None
         if result is None:
             return None
         aux1_mon_type = result & 0x1
@@ -1328,7 +1344,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
             'low warn' : 'N/A'
         }
 
-        if self.is_flat_memory():
+        if self.is_flat_memory() is not False:
             return laser_temp_dict
 
         try:
@@ -1466,7 +1482,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         Retrieves Low power module status
         Returns True if module in low power else returns False.
         '''
-        if self.is_flat_memory() or not self.get_lpmode_support():
+        if self.is_flat_memory() is not False or not self.get_lpmode_support():
             return False
 
         lpmode = self.xcvr_eeprom.read(consts.TRANS_MODULE_STATUS_FIELD)
@@ -1498,7 +1514,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         Return True if the provision succeeds, False if it fails
         '''
 
-        if self.is_flat_memory() or not self.get_lpmode_support():
+        if self.is_flat_memory() is not False or not self.get_lpmode_support():
             return False
 
         DELAY_RETRY = 0.1
@@ -1532,13 +1548,11 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         return self.xcvr_eeprom.read(consts.DIAG_PAGE_SUPPORT_ADVT_FIELD)
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=None)
     def get_loopback_capability(self):
         '''
         This function returns the module loopback capability as advertised
         '''
-        if self.is_flat_memory():
-            return None
         if not self.get_diag_page_support():
             return None
         allowed_loopback_result = self.xcvr_eeprom.read(consts.LOOPBACK_CAPABILITY)
@@ -1813,15 +1827,12 @@ class CmisApi(CmisCdbFw, XcvrApi):
         logger.error('Invalid loopback mode:%s, lane_mask:%#x', loopback_mode, lane_mask)
         return False
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def is_cdb_supported(self):
         '''
         This function returns whether CDB is supported, False for flat memory
         modules, or None if the EEPROM read fails so the cache re-reads.
         '''
-        if self.is_flat_memory():
-            return False
-
         cdb_inst = self.xcvr_eeprom.read(consts.CDB_SUPPORT)
         if cdb_inst is None:
             # Required: without this the comparison below would yield a False
@@ -1835,7 +1846,12 @@ class CmisApi(CmisCdbFw, XcvrApi):
         '''
         This function returns whether VDM is supported
         '''
-        return self.vdm is not None and self.xcvr_eeprom.read(consts.VDM_SUPPORTED)
+        vdm = self._resolve_vdm()
+        if vdm is self._VDM_UNSET:
+            return None
+        if vdm is None:
+            return False
+        return self.xcvr_eeprom.read(consts.VDM_SUPPORTED)
 
     @read_only_cached_api_return
     def is_vdm_statistic_supported(self):
@@ -1846,9 +1862,12 @@ class CmisApi(CmisCdbFw, XcvrApi):
         Returns:
             bool: True if at least one statistic observable type is advertised, False otherwise.
         '''
-        if self.vdm is None:
+        vdm = self._resolve_vdm()
+        if vdm is self._VDM_UNSET:
+            return None
+        if vdm is None:
             return False
-        return self.vdm.is_vdm_statistic_supported()
+        return vdm.is_vdm_statistic_supported()
 
     def get_vdm(self, field_option=None, observable_type=None):
         '''
@@ -1973,7 +1992,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         trans_status = dict()
         trans_status['module_state'] = self.get_module_state()
         trans_status['module_fault_cause'] = self.get_module_fault_cause()
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             dp_state_dict = self.get_datapath_state()
             if dp_state_dict:
                 for lane in range(1, self.NUM_CHANNELS+1):
@@ -2029,7 +2048,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         except TypeError:
             pass
 
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             fault_types = {
                 'tx{lane_num}fault': self.get_tx_fault(),
                 'rx{lane_num}los': self.get_rx_los(),
@@ -2425,7 +2444,10 @@ class CmisApi(CmisCdbFw, XcvrApi):
         if not dic:
             return ret
 
-        if not self.is_flat_memory():
+        flat = self.is_flat_memory()
+        if flat is None:
+            return ret
+        if not flat:
             # Read the application advertisement in page01
             try:
                 dic.update(self.xcvr_eeprom.read(consts.APPLS_ADVT_FIELD_PAGE01))
@@ -2490,7 +2512,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
             Integer, the transceiver-specific application code
         """
         appl = 0
-        if lane in range(self.NUM_CHANNELS) and not self.is_flat_memory():
+        if lane in range(self.NUM_CHANNELS) and self.is_flat_memory() is False:
             name = "{}_{}_{}".format(consts.STAGED_CTRL_APSEL_FIELD, 0, lane + 1)
             appl = self.xcvr_eeprom.read(name) >> 4
 
@@ -2590,12 +2612,12 @@ class CmisApi(CmisCdbFw, XcvrApi):
             return None
         return tx_input_max_val
 
-    @read_only_cached_api_return
+    @read_only_cached_paged_memory_api(flat_default=False)
     def get_tx_adaptive_eq_fail_flag_supported(self):
         """
         Returns whether the TX Adaptive Input EQ Fail Flag field is supported.
         """
-        return not self.is_flat_memory() and self.xcvr_eeprom.read(consts.TX_ADAPTIVE_INPUT_EQ_FAIL_FLAG_SUPPORTED)
+        return self.xcvr_eeprom.read(consts.TX_ADAPTIVE_INPUT_EQ_FAIL_FLAG_SUPPORTED)
 
     def get_tx_adaptive_eq_fail_flag(self):
         """
@@ -2896,7 +2918,7 @@ class CmisApi(CmisCdbFw, XcvrApi):
         return True
 
     def get_error_description(self):
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             dp_state = self.get_datapath_state()
             conf_state = self.get_config_datapath_hostlane_status()
             for lane in range(self.NUM_CHANNELS):
