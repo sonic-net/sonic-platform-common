@@ -988,10 +988,20 @@ class ChassisBase(device_base.DeviceBase):
 
         try:
             with open('/sys/class/net/{}/operstate'.format(iface)) as f:
-                if f.read().strip() != 'up':
-                    return (False, '{} link is down'.format(iface))
+                operstate = f.read().strip()
         except (IOError, OSError):
             return (False, '{} interface not found'.format(iface))
+
+        if operstate == 'unknown':
+            try:
+                with open('/sys/class/net/{}/carrier'.format(iface)) as f:
+                    if f.read().strip() == '1':
+                        operstate = 'up'
+            except (IOError, OSError):
+                operstate = 'down'
+
+        if operstate != 'up':
+            return (False, '{} link is down'.format(iface))
 
         try:
             rc = subprocess.run(
