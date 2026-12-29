@@ -111,7 +111,7 @@ class CpoCmisApi(CmisApi):
 
     def get_banked_transceiver_dom_flags(self):
         dom_flag_dict = dict()
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             tx_power_flag_dict = self.get_tx_power_flag()
             if tx_power_flag_dict:
                 for lane in range(1, self.NUM_CHANNELS+1):
@@ -149,7 +149,7 @@ class CpoCmisApi(CmisApi):
 
     def get_banked_transceiver_status(self):
         trans_status = dict()
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             dp_state_dict = self.get_datapath_state()
             if dp_state_dict:
                 for lane in range(1, self.NUM_CHANNELS+1):
@@ -204,7 +204,7 @@ class CpoCmisApi(CmisApi):
 
     def get_banked_transceiver_status_flags(self):
         status_flags_dict = dict()
-        if not self.is_flat_memory():
+        if self.is_flat_memory() is False:
             fault_types = {
                 'tx{lane_num}fault': self.get_tx_fault(),
                 'rx{lane_num}los': self.get_rx_los(),
