@@ -53,14 +53,14 @@ class CdbCodes(XcvrCodes):
     CDB_WRITE_METHOD = {
         0x00: "None",
         0x01: "LPL",
-        0x02: "EPL",
-        0x03: "LPL and EPL"
+        0x10: "EPL",
+        0x11: "LPL and EPL"
     }
 
     CDB_READ_METHOD = {
         0x00: "None",
         0x01: "LPL",
-        0x02: "EPL",
-        0x03: "LPL and EPL"
+        0x10: "EPL",
+        0x11: "LPL and EPL"
     }
 

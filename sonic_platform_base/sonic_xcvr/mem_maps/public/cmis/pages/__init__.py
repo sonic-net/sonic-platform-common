@@ -22,6 +22,7 @@ from .page00_lower import CmisAdministrativeLowerPage
 from .page00_upper import CmisAdministrativeUpperPage
 from .page00_cdb import CdbAdminStatusPage
 from .page01 import CmisAdvertisingPage
+from .page01_cdb import CdbAdvertisingPage
 from .page02 import CmisThresholdsPage
 from .page04 import CCmisModuleConfigSupportPage
 from .page10 import CmisLaneDatapathConfigPage
@@ -51,6 +52,7 @@ __all__ = [
     'CmisAdministrativeUpperPage',
     'CdbAdminStatusPage',
     'CmisAdvertisingPage',
+    'CdbAdvertisingPage',
     'CmisThresholdsPage',
     'CCmisModuleConfigSupportPage',
     'CmisLaneDatapathConfigPage',

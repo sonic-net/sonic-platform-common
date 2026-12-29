@@ -461,7 +461,7 @@ class CmisCdbFw:
             return 0
         try:
             self.cdb_fw_hdlr.write_epl_pages(data)
-        except AssertionError as err:
+        except (AssertionError, IOError, ValueError) as err:
             log.log_error('EPL write_epl_pages failed: {}'.format(err))
             return 0
         if self.cdb_fw_hdlr.write_epl_block(address, data) is True:
@@ -544,7 +544,10 @@ class CmisCdbFw:
         Aborts the download and raises RuntimeError if any block write fails.
         """
         starttime = time.time()
-        BLOCK_SIZE = cdb_consts.LPL_MAX_PAYLOAD_SIZE if lplonly_flag else maxblocksize
+        if lplonly_flag:
+            BLOCK_SIZE = min(cdb_consts.LPL_MAX_PAYLOAD_SIZE, maxblocksize) if maxblocksize > 0 else cdb_consts.LPL_MAX_PAYLOAD_SIZE
+        else:
+            BLOCK_SIZE = maxblocksize
 
         with open(imagepath, 'rb') as f:
             f.seek(0, 2)
@@ -562,7 +565,7 @@ class CmisCdbFw:
                 else:
                     try:
                         self.cdb_fw_hdlr.write_epl_pages(data)
-                    except AssertionError as err:
+                    except (AssertionError, IOError, ValueError) as err:
                         self._abort_fw_download()
                         txt = 'CDB download failed at block address {:#x}: {}'.format(address, err)
                         log.log_error(txt)

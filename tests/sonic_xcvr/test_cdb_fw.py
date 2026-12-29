@@ -2,6 +2,7 @@
 import pytest
 from mock import MagicMock, patch, mock_open, call
 #from unittest.mock import patch, mock_open, call
+from sonic_platform_base.sonic_xcvr.cdb.cdb import CdbCmdHandler
 from sonic_platform_base.sonic_xcvr.cdb.cdb_fw import CdbFwHandler
 from sonic_platform_base.sonic_xcvr.fields import cdb_consts
 
@@ -41,10 +42,58 @@ class TestCdbFwHandler:
         assert handler.initFwHandler() == True
     
     def test_init_failure_assertion(self):
-        """Test initialization failure raises assertion"""
+        """Test initialization failure raises RuntimeError"""
         with patch.object(CdbFwHandler, 'initFwHandler', return_value=False):
-            with pytest.raises(AssertionError, match="Failed to initialize firmware handler"):
+            with pytest.raises(RuntimeError, match="Failed to initialize firmware handler"):
                 CdbFwHandler(self.reader, self.writer, self.mem_map)
+
+    def test_init_runs_and_fails_under_optimized_mode(self):
+        """Test CdbFwHandler.__init__ runs initFwHandler and propagates failure under python -O"""
+        import os
+        import subprocess
+        import sys
+
+        script = (
+            "from unittest.mock import MagicMock, patch\n"
+            "from sonic_platform_base.sonic_xcvr.cdb.cdb_fw import CdbFwHandler\n"
+            "from sonic_platform_base.sonic_xcvr.api.public.cdb_fw import CmisCdbFw\n"
+            "from sonic_platform_base.sonic_xcvr.fields import cdb_consts\n"
+            "if __debug__:\n"
+            "    raise SystemExit('expected python -O')\n"
+            "reader, writer, mem_map = MagicMock(), MagicMock(), MagicMock()\n"
+            "mem_map.get_field.return_value = MagicMock()\n"
+            "with patch.object(CdbFwHandler, 'send_cmd', return_value=True), \\\n"
+            "     patch.object(CdbFwHandler, 'read_reply', return_value={\n"
+            "         cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,\n"
+            "         cdb_consts.CDB_WRITE_MECHANISM: 'EPL',\n"
+            "         cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,\n"
+            "     }), \\\n"
+            "     patch.object(CdbFwHandler, 'read', return_value=1):\n"
+            "    h = CdbFwHandler(reader, writer, mem_map)\n"
+            "if h.rw_length_ext != 128 or h.max_write_length != 120:\n"
+            "    raise SystemExit(f'unexpected limits: {h.rw_length_ext}, {h.max_write_length}')\n"
+            "class DummyApi(CmisCdbFw):\n"
+            "    def __init__(self):\n"
+            "        self._init_cdb_fw_handler = True\n"
+            "        self._cdb_fw_hdlr = None\n"
+            "        self._cdb_mem_map = mem_map\n"
+            "        self.xcvr_eeprom = MagicMock(reader=reader, writer=writer)\n"
+            "    def is_cdb_supported(self):\n"
+            "        return True\n"
+            "with patch.object(CdbFwHandler, 'initFwHandler', return_value=False):\n"
+            "    try:\n"
+            "        CdbFwHandler(reader, writer, mem_map)\n"
+            "        raise SystemExit('expected RuntimeError')\n"
+            "    except RuntimeError:\n"
+            "        pass\n"
+            "    api = DummyApi()\n"
+            "    if api.cdb_fw_hdlr is not None or api._init_cdb_fw_handler is not False:\n"
+            "        raise SystemExit('factory did not catch init failure under -O')\n"
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(sys.path)
+        res = subprocess.run([sys.executable, "-O", "-c", script], env=env, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
     
     def test_initFwHandler_send_cmd_failure(self):
         """Test initFwHandler when send_cmd fails"""
@@ -116,6 +165,258 @@ class TestCdbFwHandler:
         assert result == True
         assert isinstance(handler.rw_length_ext, int)
         assert handler.rw_length_ext == 808
+
+    @pytest.mark.parametrize("max_pages_epl,rw_len_ext,expected_block_size", [
+        (1, 112, 128),
+        (2, 112, 256),
+        (3, 112, 384),
+        (4, 112, 512),
+        (4, 2040, 512),
+        (5, 112, 1024),
+        (6, 112, 1536),
+        (7, 112, 2048),
+        (7, 2040, 2048),
+    ])
+    def test_initFwHandler_epl_uses_cdb_max_pages_epl(self, max_pages_epl, rw_len_ext, expected_block_size):
+        """Test EPL block size is derived from Page 01h:163[3:0] (CdbMaxPagesEPL)"""
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.rw_length_ext = 0
+
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(return_value={
+            cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+            cdb_consts.CDB_WRITE_MECHANISM: "LPL and EPL",
+            cdb_consts.CDB_READ_WRITE_LENGTH_EXT: rw_len_ext,
+        })
+        handler.read = MagicMock(return_value=max_pages_epl)
+
+        assert handler.initFwHandler() is True
+        assert handler.is_lpl_only is False
+        assert handler.rw_length_ext == expected_block_size
+
+    def test_initFwHandler_zero_epl_pages_falls_back_to_lpl(self):
+        """Test CdbMaxPagesEPL=0 with 'LPL and EPL' falls back to LPL mode"""
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.rw_length_ext = 0
+
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(return_value={
+            cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+            cdb_consts.CDB_WRITE_MECHANISM: "LPL and EPL",
+            cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+        })
+        handler.read = MagicMock(return_value=0)
+
+        assert handler.initFwHandler() is True
+        assert handler.is_lpl_only is True
+        assert handler.rw_length_ext == cdb_consts.LPL_MAX_PAYLOAD_SIZE
+
+    def test_initFwHandler_epl_only_zero_epl_pages_fails(self):
+        """Test EPL-only module reporting CdbMaxPagesEPL=0 fails initialization"""
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.rw_length_ext = 0
+        handler.max_write_length = 0
+
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(return_value={
+            cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+            cdb_consts.CDB_WRITE_MECHANISM: "EPL",
+            cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+        })
+        handler.read = MagicMock(return_value=0)
+
+        assert handler.initFwHandler() is False
+
+    @pytest.mark.parametrize("bad_value", [None, 8, 15])
+    def test_initFwHandler_epl_fallback_on_unrecognized_max_pages(self, bad_value):
+        """Test unreadable or reserved CdbMaxPagesEPL falls back to ReadWriteLengthExt"""
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.rw_length_ext = 0
+
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(return_value={
+            cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+            cdb_consts.CDB_WRITE_MECHANISM: "EPL",
+            cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+        })
+        handler.read = MagicMock(return_value=bad_value)
+
+        assert handler.initFwHandler() is True
+        assert handler.is_lpl_only is False
+        assert handler.rw_length_ext == 120
+
+    def test_initFwHandler_epl_with_real_cdb_mem_map(self):
+        """Test CdbMemMap reads Page 01h:163[3:0] and sizes EPL to 2048B despite 120B ReadWriteLengthExt"""
+        from sonic_platform_base.sonic_xcvr.codes.public.cdb import CdbCodes
+        from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.cdb import CdbMemMap
+
+        mem_map = CdbMemMap(CdbCodes())
+        page01_163_offset = mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL).get_offset()
+
+        def fake_reader(offset, size):
+            if offset == page01_163_offset and size == 1:
+                return b"\x67"
+            return None
+
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, fake_reader, self.writer, mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.rw_length_ext = 0
+
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(return_value={
+            cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+            cdb_consts.CDB_WRITE_MECHANISM: CdbCodes.CDB_WRITE_METHOD[0x11],
+            cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+        })
+
+        assert handler.initFwHandler() is True
+        assert handler.is_lpl_only is False
+        assert handler.rw_length_ext == 2048
+        assert handler.max_write_length == 120
+
+    def test_write_epl_pages_enforces_transaction_limit_for_2048_block(self):
+        """Test 2048B EPL block stages all bytes across pages A0h-AFh with every write <= 120B"""
+        from sonic_platform_base.sonic_xcvr.codes.public.cdb import CdbCodes
+        from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.cdb import CdbMemMap
+
+        mem_map = CdbMemMap(CdbCodes())
+        page01_163_offset = mem_map.get_field(cdb_consts.CDB_MAX_PAGES_EPL).get_offset()
+        staged = {}
+        write_sizes = []
+
+        def fake_reader(offset, size):
+            if offset == page01_163_offset and size == 1:
+                return b"\x67"
+            return None
+
+        def strict_writer(offset, size, data):
+            assert size == len(data)
+            assert size <= 120, f"Write size {size} exceeds 120-byte module limit"
+            page_start = (offset // cdb_consts.PAGE_SIZE) * cdb_consts.PAGE_SIZE
+            assert offset + size <= page_start + cdb_consts.PAGE_SIZE, "Write crossed page boundary"
+            write_sizes.append(size)
+            for idx, byte in enumerate(data):
+                staged[offset + idx] = byte
+            return True
+
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, fake_reader, strict_writer, mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.rw_length_ext = 0
+        handler.max_write_length = 0
+
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(return_value={
+            cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 0,
+            cdb_consts.CDB_WRITE_MECHANISM: CdbCodes.CDB_WRITE_METHOD[0x11],
+            cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+        })
+
+        assert handler.initFwHandler() is True
+        assert handler.rw_length_ext == 2048
+        assert handler.max_write_length == 120
+
+        payload = bytes((i * 37) & 0xFF for i in range(2048))
+        handler.write_epl_pages(payload)
+
+        assert len(write_sizes) == 32
+        assert max(write_sizes) == 120
+        for page_idx in range(16):
+            page_base = ((cdb_consts.EPL_PAGE + page_idx) * cdb_consts.PAGE_SIZE) + 128
+            page_bytes = bytes(staged[page_base + off] for off in range(cdb_consts.PAGE_SIZE))
+            assert page_bytes == payload[page_idx * 128 : (page_idx + 1) * 128]
+
+    @pytest.mark.parametrize("write_mechanism", ["None", "Unknown"])
+    def test_initFwHandler_unsupported_write_mechanism_preserves_readonly(self, write_mechanism):
+        """Test WriteMechanism=None/Unknown with CdbMaxPagesEPL=0 keeps read-only FW info working"""
+        handler = object.__new__(CdbFwHandler)
+        CdbCmdHandler.__init__(handler, self.reader, self.writer, self.mem_map)
+        handler.start_payload_size = 0
+        handler.is_lpl_only = False
+        handler.is_write_supported = False
+        handler.rw_length_ext = 0
+        handler.max_write_length = 0
+
+        fw_info_reply = {"version": "1.0.0"}
+        handler.send_cmd = MagicMock(return_value=True)
+        handler.read_reply = MagicMock(side_effect=[
+            {
+                cdb_consts.CDB_START_CMD_PAYLOAD_SIZE: 64,
+                cdb_consts.CDB_WRITE_MECHANISM: write_mechanism,
+                cdb_consts.CDB_READ_WRITE_LENGTH_EXT: 112,
+            },
+            fw_info_reply,
+        ])
+        handler.read = MagicMock(return_value=0)
+
+        assert handler.initFwHandler() is True
+        assert handler.is_write_supported is False
+        assert handler.rw_length_ext == 0
+        assert handler.get_fw_mgmt_features() is None
+        assert handler.get_firmware_info() == fw_info_reply
+        assert handler.download_fw_image("/path/to/firmware.bin") == (False, 0)
+
+    def test_write_epl_pages_clamps_explicit_max_write_length(self):
+        """Test explicit max_write_length larger than module limit is clamped to self.max_write_length"""
+        self.handler.max_write_length = 120
+        self.handler.write_raw = MagicMock(return_value=True)
+
+        data = b'X' * cdb_consts.PAGE_SIZE
+        self.handler.write_epl_pages(data, max_write_length=128)
+        sizes = [c[0][1] for c in self.handler.write_raw.call_args_list]
+        assert sizes == [120, 8]
+
+        self.handler.write_raw.reset_mock()
+        self.handler.write_epl_pages(data, max_write_length=64)
+        sizes = [c[0][1] for c in self.handler.write_raw.call_args_list]
+        assert sizes == [64, 64]
+
+    def test_write_epl_pages_rejects_oversized_block_before_writing(self):
+        """Test write_epl_pages rejects payload exceeding module EPL capacity before touching writer"""
+        self.handler.is_write_supported = True
+        self.handler.is_lpl_only = False
+        self.handler.rw_length_ext = 128
+        self.handler.max_write_length = 120
+        self.handler.write_raw = MagicMock(return_value=True)
+
+        with pytest.raises(ValueError, match="exceeds module EPL payload limit 128"):
+            self.handler.write_epl_pages(b'X' * 129)
+        self.handler.write_raw.assert_not_called()
+
+        self.handler.is_lpl_only = True
+        with pytest.raises(ValueError, match="Module does not support EPL writes"):
+            self.handler.write_epl_pages(b'X' * 64)
+        self.handler.write_raw.assert_not_called()
+
+    @patch("builtins.open", new_callable=mock_open)
+    def test_download_fw_image_epl_pages_ioerror_aborts(self, mock_file):
+        """Test download_fw_image catches IOError from write_epl_pages and aborts"""
+        mock_file.return_value.read.side_effect = [b"D" * 128]
+        self.handler.start_payload_size = 0
+        self.handler.rw_length_ext = 128
+        self.handler.is_lpl_only = False
+        self.handler.write_epl_pages = MagicMock(side_effect=IOError("Failed to write EPL page 0xA0"))
+        self.handler.abort_fw_download = MagicMock(return_value=True)
+
+        result, bytes_written = self.handler.download_fw_image("/path/to/firmware.bin")
+        assert result is False
+        assert bytes_written == 0
+        self.handler.abort_fw_download.assert_called_once()
 
     def test_get_fw_mgmt_features_none(self):
         """Test get_fw_mgmt_features returns None when both sizes are 0"""
