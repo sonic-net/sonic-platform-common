@@ -998,7 +998,7 @@ class ChassisBase(device_base.DeviceBase):
                     if f.read().strip() == '1':
                         operstate = 'up'
             except (IOError, OSError):
-                pass
+                operstate = 'down'
 
         if operstate != 'up':
             return (False, '{} link is down'.format(iface))
