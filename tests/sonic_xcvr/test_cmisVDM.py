@@ -1,10 +1,13 @@
 from mock import MagicMock
 import pytest
 from collections import Counter
+import struct
 from sonic_platform_base.sonic_xcvr.api.public.cmisVDM import CmisVdmApi, PAGE_SIZE, PAGE_OFFSET
 from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis import CmisMemMap
 from sonic_platform_base.sonic_xcvr.xcvr_eeprom import XcvrEeprom
 from sonic_platform_base.sonic_xcvr.codes.public.cmis import CmisCodes
+from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis import CMIS_ARCH_PAGES
+from sonic_platform_base.sonic_xcvr.mem_maps.public.cmis.pages.page import CmisPage
 
 class TestVDM(object):
     codes = CmisCodes
@@ -285,3 +288,67 @@ class TestVDM(object):
         self.api.get_vdm_page.side_effect = mock_response[3:]
         result = self.api.get_vdm_allpage()
         assert result == expected
+
+
+class TestVDMBanks(object):
+    """VDM read through the api of each bank of a multi-bank module."""
+    NUM_BANKS = 4
+    LASER_AGE = 1  # VDM type ID, U16 with a 1% scale
+    LASER_TEMPERATURE = 4  # VDM type ID, S16 with a 1/256 C scale
+    TWO_GROUPS_BANK = 1
+
+    @staticmethod
+    def _offset(page, bank, offset=PAGE_OFFSET):
+        return CmisPage.linear_offset(page, bank, offset, PAGE_SIZE)
+
+    def _make_eeprom_image(self):
+        image = bytearray(self.NUM_BANKS * CMIS_ARCH_PAGES * PAGE_SIZE + PAGE_SIZE)
+        # VDM supported, page 01h byte 142 bit 6
+        image[self._offset(0x1, 0, 142)] = 0x40
+        # Two VDM groups (page 2Fh byte 128 = 1) on one bank only, with laser
+        # age in its second group (descriptor page 21h, value page 25h)
+        bank = self.TWO_GROUPS_BANK
+        image[self._offset(0x2F, bank)] = 1
+        image[self._offset(0x21, bank) + 1] = self.LASER_AGE
+        image[self._offset(0x25, bank):self._offset(0x25, bank) + 2] = struct.pack('>H', 7)
+        for bank in range(self.NUM_BANKS):
+            temperature = 10 * (bank + 1)
+            # Descriptor 0: threshold set 0, lane 1, laser temperature
+            image[self._offset(0x20, bank) + 1] = self.LASER_TEMPERATURE
+            image[self._offset(0x24, bank):self._offset(0x24, bank) + 2] = struct.pack('>h', temperature * 256)
+            image[self._offset(0x28, bank):self._offset(0x28, bank) + 8] = struct.pack(
+                '>hhhh', (temperature + 50) * 256, temperature * 256 - 256, (temperature + 40) * 256, 0)
+        # High alarm of descriptor 0, on bank 1 only
+        image[self._offset(0x2C, 1)] = 0x1
+        return image
+
+    def _make_api(self, image, bank):
+        def reader(offset, size):
+            return bytes(image[offset:offset + size])
+        return CmisVdmApi(XcvrEeprom(reader, MagicMock(), CmisMemMap(CmisCodes, bank)))
+
+    def test_bank_zero_offsets_unchanged(self):
+        api = self._make_api(self._make_eeprom_image(), 0)
+        for page in range(0x20, 0x30):
+            assert api._get_vdm_page_offset(page) == page * PAGE_SIZE + PAGE_OFFSET
+
+    def test_each_bank_reads_its_own_vdm(self):
+        image = self._make_eeprom_image()
+        for bank in range(self.NUM_BANKS):
+            temperature = 10 * (bank + 1)
+            api = self._make_api(image, bank)
+            vdm = api.get_vdm_allpage()
+            assert vdm['Laser Temperature [C]'][1] == [
+                temperature, temperature + 50, temperature - 1, temperature + 40, 0,
+                bank == 1, False, False, False]
+            if bank == self.TWO_GROUPS_BANK:
+                assert vdm['Laser Age [%]'][1][0] == 7
+            else:
+                assert 'Laser Age [%]' not in vdm
+
+    def test_vdm_statistic_supported_reads_own_bank(self):
+        image = self._make_eeprom_image()
+        # Pre-FEC BER Minimum Media Input, a statistic type, on bank 2 only
+        image[self._offset(0x20, 2) + 3] = 9
+        assert [self._make_api(image, bank).is_vdm_statistic_supported()
+                for bank in range(self.NUM_BANKS)] == [False, False, True, False]

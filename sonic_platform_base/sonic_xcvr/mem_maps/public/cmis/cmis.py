@@ -22,6 +22,10 @@ class CmisFlatMemMap(XcvrMemMap):
     """
     Memory map for CMIS flat memory (Lower page and Upper page 0h ONLY)
     """
+
+    # Page numbers a subclass does not implement.
+    UNSUPPORTED_PAGES = ()
+
     def __init__(self, codes, bank=0):
         self._bank = bank
         super(CmisFlatMemMap, self).__init__(codes)
@@ -36,7 +40,11 @@ class CmisFlatMemMap(XcvrMemMap):
         )
 
     def add_pages(self, *pages):
-        """Append pages to self.pages and register their fields onto self."""
+        """Append pages to self.pages and register their fields onto self.
+
+        Pages listed in UNSUPPORTED_PAGES are skipped.
+        """
+        pages = [page for page in pages if page.page not in self.UNSUPPORTED_PAGES]
         self.pages.extend(pages)
         for page in pages:
             page.register_fields(self)

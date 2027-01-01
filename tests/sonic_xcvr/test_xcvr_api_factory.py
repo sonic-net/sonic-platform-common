@@ -13,6 +13,11 @@ from sonic_platform_base.sonic_xcvr.fields import consts
 from sonic_platform_base.sonic_xcvr.xcvr_api_factory import XcvrApiFactory
 from sonic_platform_base.sonic_xcvr.api.public.sff8636 import Sff8636Api
 from sonic_platform_base.sonic_xcvr.api.public.sff8436 import Sff8436Api
+from sonic_platform_base.sonic_xcvr.api.public.sff8472 import Sff8472Api
+from sonic_platform_base.sonic_xcvr.api.public.cmis import CmisApi
+from sonic_platform_base.sonic_xcvr.api.public.c_cmis import CCmisApi
+from sonic_platform_base.sonic_xcvr.api.arista.cmis_enhanced_lpo import CmisEnhancedLpoApi
+from sonic_platform_base.sonic_xcvr.api.pinewave.cmis_module_precoding import PinewaveCmisApi
 
 def mock_reader_sff8636(start, length):
     return bytes([0x0d]) if start == 0 else bytes ([0x06])
@@ -22,6 +27,11 @@ def mock_reader_sff8436(start, length):
 
 def mock_reader_cmis(start, length):
     return bytes([0x18])
+
+
+def mock_reader_sfp(start, length):
+    return bytes([0x03])
+
 
 class TestXcvrApiFactory(object):
     @patch('sonic_platform_base.sonic_xcvr.eeprom_rw.ModuleEepromLowerMemoryInfo.get_vendor_name', MagicMock(return_value='Credo'))
@@ -45,6 +55,7 @@ class TestXcvrApiFactory(object):
     @pytest.mark.parametrize("reader, expected_api", [
         (mock_reader_sff8636, Sff8636Api),
         (mock_reader_sff8436, Sff8436Api),
+        (mock_reader_sfp, Sff8472Api),
     ])
     def test_create_xcvr_api_8436_8636(self, reader, expected_api):
         api = XcvrApiFactory(reader, MagicMock()).create_xcvr_api()
@@ -55,6 +66,79 @@ class TestXcvrApiFactory(object):
     def test_create_xcvr_api_with_exception(self):
         api = XcvrApiFactory(mock_reader_cmis, MagicMock())
         assert api.create_xcvr_api() is None
+
+    @pytest.mark.parametrize("vendor,part,coherent,expected", [
+        ("INNOLIGHT", "T-DL8CNT-NCI", False, CmisFr800gApi),
+        ("CISCO-INNOLIGHT", "T-DH8CNT-NCI", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DH8CNT-N00", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP4CNH-NCI", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP8CNT-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP8CNH-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DC8CNT-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-DP8CNL-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OL8CNT-N00", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OH8CNH-N00", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OH8CNH-NNO", False, CmisFr800gApi),
+        ("INNOLIGHT", "T-OL8CNT-NNO", False, CmisFr800gApi),
+        ("EOPTOLINK", "EOLD-168HG-02-41", False, CmisFr800gApi),
+        ("CISCO-EOPTOLINK", "EOLD-138HG-02-41", False, CmisFr800gApi),
+        ("innolight", "T-DL8CNT-NCI", False, CmisApi),
+        ("cisco-eoptolink", "EOLD-168HG-02-41", False, CmisApi),
+        ("CISCO-INNOLIGHT", "t-dh8cnt-nci", False, CmisApi),
+        ("Hisense", "DEF8504-2C01-MB3", False, CmisAocSingleBankApi),
+        ("ARISTA", "LPO-800G-2DR4", False, CmisEnhancedLpoApi),
+        ("PINEWAVE", "T-RH8ENH-NMT", False, PinewaveCmisApi),
+        ("UNKNOWN", "COHERENT", True, CCmisApi),
+    ])
+    def test_cmis_api_selection(self, cmis_eeprom, vendor, part, coherent, expected):
+        data, reader, writer = cmis_eeprom
+        data[129:145] = vendor.encode().ljust(16, b" ")
+        data[148:164] = part.encode().ljust(16, b" ")
+        data[270] = 0x10 if coherent else 0
+        assert type(XcvrApiFactory(reader, writer).create_xcvr_api()) is expected
+        writer.assert_not_called()
+
+    @pytest.mark.parametrize("vendor,part,expected", [
+        ("INNOLIGHT", "PLATFORM-OPTIC", CmisFr800gApi),
+        ("INNOLIGHT", "T-DL8CNT-NCI", CmisFr800gApi),
+        ("INNOLIGHT", "OTHER", CmisApi),
+        ("OEM-QUALIFIED", "REGISTER-OPTIC", CmisFr800gApi),
+        ("oem-qualified", "REGISTER-OPTIC", CmisApi),
+        ("OEM-QUALIFIED", "register-optic", CmisApi),
+        ("OEM-QUALIFIED", "REGISTER", CmisApi),
+        ("OTHER", "REGISTER-OPTIC", CmisApi),
+    ])
+    def test_platform_entries(self, cmis_eeprom, vendor, part, expected):
+        data, reader, writer = cmis_eeprom
+        data[129:145] = vendor.encode().ljust(16, b" ")
+        data[148:164] = part.encode().ljust(16, b" ")
+        entries = {"INNOLIGHT": ["PLATFORM-OPTIC"], "QUALIFIED": ["REGISTER-OPTIC"]}
+        assert type(XcvrApiFactory(reader, writer, register_fw_modules=entries).create_xcvr_api()) is expected
+        writer.assert_not_called()
+
+    @pytest.mark.parametrize("entries,error,message", [
+        ({"TERAHOP": "H-RH8ENH-NGL"}, TypeError, "must be a collection"),
+        ({b"TERAHOP": ["H-RH8ENH-NGL"]}, TypeError, "vendor must be a string"),
+        ({"": ["H-RH8ENH-NGL"]}, ValueError, "vendor must not be empty"),
+        ({"TERAHOP": b"H-RH8ENH-NGL"}, TypeError, "must be a collection"),
+    ])
+    def test_invalid_platform_entries(self, cmis_eeprom, entries, error, message):
+        _, reader, writer = cmis_eeprom
+        with pytest.raises(error, match=message):
+            XcvrApiFactory(reader, writer, register_fw_modules=entries)
+        reader.assert_not_called()
+        writer.assert_not_called()
+
+    def test_platform_entries_are_snapshots(self, cmis_eeprom):
+        _, reader, writer = cmis_eeprom
+        entries = {"QUALIFIED": ["REGISTER-OPTIC"]}
+        platform = XcvrApiFactory(reader, writer, register_fw_modules=entries)
+        entries["QUALIFIED"].clear()
+        entries.clear()
+        assert type(platform.create_xcvr_api()) is CmisFr800gApi
+        assert type(XcvrApiFactory(reader, writer).create_xcvr_api()) is CmisApi
+        writer.assert_not_called()
+
 
 class TestAmphBackplaneImpl:
     @pytest.fixture

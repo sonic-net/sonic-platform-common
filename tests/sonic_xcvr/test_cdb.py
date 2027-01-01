@@ -52,13 +52,13 @@ class TestCdbMemMap:
         """Test the addressing formula used by CDB fields (always bank 0)."""
         # Test default page size
         assert CmisPage.linear_offset(0, 0, 0) == 0
-        assert CmisPage.linear_offset(1, 0, 0) == 128
-        assert CmisPage.linear_offset(1, 0, 10) == 138
-        assert CmisPage.linear_offset(2, 0, 20) == 276
+        assert CmisPage.linear_offset(1, 0, 128) == 256
+        assert CmisPage.linear_offset(1, 0, 138) == 266
+        assert CmisPage.linear_offset(2, 0, 148) == 404
 
         # Test custom page size
-        assert CmisPage.linear_offset(1, 0, 10, page_size=256) == 266
-        assert CmisPage.linear_offset(2, 0, 20, page_size=256) == 532
+        assert CmisPage.linear_offset(1, 0, 138, page_size=256) == 394
+        assert CmisPage.linear_offset(2, 0, 148, page_size=256) == 660
     
     def test_get_all_cdb_cmds(self):
         """Test _get_all_cdb_cmds method"""
@@ -614,7 +614,58 @@ class TestCdbCmdHandler:
         result = self.handler.write_epl_page(page, data)
         
         assert result == False
+
+    @pytest.mark.parametrize("size, failed_page", [
+        (cdb_consts.PAGE_SIZE * 2, cdb_consts.EPL_PAGE + 1),
+        (cdb_consts.PAGE_SIZE + 10, cdb_consts.EPL_PAGE + 1),
+    ])
+    def test_write_epl_pages_write_failure_names_page(self, size, failed_page):
+        """A failed EPL page write names the page that failed"""
+        self.handler.write_raw = MagicMock(side_effect=[True, False])
+
+        with pytest.raises(AssertionError, match='Failed to write EPL page {:#04x} of the module'.format(failed_page)):
+            self.handler.write_epl_pages(b'\x00' * size)
     
+    # Tests for wait_for_cdb_status method
+    @staticmethod
+    def cdb_status(busy=False, failed=False, result=1):
+        return {cdb_consts.CDB1_IS_BUSY: busy, cdb_consts.CDB1_HAS_FAILED: failed,
+                cdb_consts.CDB1_STATUS: result}
+
+    @pytest.mark.parametrize("statuses, expected", [
+        # Reserved result 0 (status cleared by a reset) is polled until a real result.
+        ([dict(result=0), dict(result=0), dict(result=1)], dict(result=1)),
+        ([dict(result=0), dict(busy=True, result=3), dict(result=1)], dict(result=1)),
+        ([dict(result=0), dict(failed=True, result=5)], dict(failed=True, result=5)),
+        ([None, dict(result=1)], dict(result=1)),
+        ([dict(busy=True, result=3), dict(failed=True, result=2)], dict(failed=True, result=2)),
+    ])
+    @patch('sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep')
+    def test_wait_for_cdb_status_completes(self, mock_sleep, statuses, expected):
+        self.handler.read = MagicMock(side_effect=[
+            None if status is None else self.cdb_status(**status) for status in statuses])
+
+        assert self.handler.wait_for_cdb_status(1000) == [True, self.cdb_status(**expected)]
+        assert self.handler.read.call_count == len(statuses)
+        self.handler.read.assert_called_with(cdb_consts.CDB1_CMD_STATUS)
+
+    @pytest.mark.parametrize("status", [dict(result=0), dict(busy=True, result=3)])
+    def test_wait_for_cdb_status_times_out(self, status):
+        self.handler.read = MagicMock(return_value=self.cdb_status(**status))
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch('sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic', side_effect=lambda: clock[0]), \
+             patch('sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep', side_effect=fake_sleep):
+            ok, _ = self.handler.wait_for_cdb_status(1000)
+
+        assert ok is False
+        assert clock[0] == pytest.approx(1.0)
+        assert self.handler.read.call_count == 16
+
     # Tests for send_cmd method
     def test_send_cmd_success(self):
         """Test successful send_cmd"""
@@ -929,6 +980,124 @@ class TestCdbCmdHandler:
             {"blkaddr": 0x1000, "blkdata": b'\x01\x02'},
             timeout=None
         )
+
+    def test_wait_for_cdb_status_immediate_success(self):
+        """Test wait_for_cdb_status sleeps initial backoff and returns on first ready poll"""
+        ready = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1
+        }
+        self.handler.read = MagicMock(return_value=ready)
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep) as mock_sleep:
+            ret, status = self.handler.wait_for_cdb_status(timeout=1000)
+
+        assert ret is True
+        assert status == ready
+        mock_sleep.assert_called_once_with(cdb_consts.CDB_POLL_INTERVAL_MIN / 1000.0)
+
+    def test_wait_for_cdb_status_exponential_backoff_capped(self):
+        """Test polling interval doubles each busy retry and caps at CDB_POLL_INTERVAL_MAX"""
+        busy = {
+            cdb_consts.CDB1_IS_BUSY: True,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x3
+        }
+        ready = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1
+        }
+        self.handler.read = MagicMock(side_effect=[busy] * 8 + [ready])
+
+        clock = [0.0]
+        sleeps = []
+
+        def fake_sleep(secs):
+            sleeps.append(round(secs * 1000.0, 3))
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep):
+            ret, status = self.handler.wait_for_cdb_status(timeout=5000)
+
+        assert ret is True
+        assert status == ready
+        assert sleeps == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 100.0, 100.0]
+
+    def test_wait_for_cdb_status_failed_returns_early(self):
+        """Test wait_for_cdb_status returns [True, status] immediately when command fails"""
+        failed = {
+            cdb_consts.CDB1_IS_BUSY: False,
+            cdb_consts.CDB1_HAS_FAILED: True,
+            cdb_consts.CDB1_STATUS: 0x2
+        }
+        self.handler.read = MagicMock(return_value=failed)
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep) as mock_sleep:
+            ret, status = self.handler.wait_for_cdb_status(timeout=1000)
+
+        assert ret is True
+        assert status == failed
+        mock_sleep.assert_called_once_with(0.001)
+
+    def test_wait_for_cdb_status_timeout_clamps_last_sleep(self):
+        """Test wait_for_cdb_status clamps final sleep to remaining time and returns [False, status]"""
+        busy = {
+            cdb_consts.CDB1_IS_BUSY: True,
+            cdb_consts.CDB1_HAS_FAILED: False,
+            cdb_consts.CDB1_STATUS: 0x1
+        }
+        self.handler.read = MagicMock(return_value=busy)
+
+        clock = [0.0]
+        sleeps = []
+
+        def fake_sleep(secs):
+            sleeps.append(round(secs * 1000.0, 3))
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep):
+            ret, status = self.handler.wait_for_cdb_status(timeout=10)
+
+        assert ret is False
+        assert status == busy
+        assert sleeps == [1.0, 2.0, 4.0, 3.0]
+
+    def test_wait_for_cdb_status_none_until_timeout(self):
+        """Test wait_for_cdb_status retries when read returns None and times out cleanly"""
+        self.handler.read = MagicMock(return_value=None)
+
+        clock = [0.0]
+
+        def fake_sleep(secs):
+            clock[0] += secs
+
+        with patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("sonic_platform_base.sonic_xcvr.cdb.cdb.time.sleep", side_effect=fake_sleep):
+            ret, status = self.handler.wait_for_cdb_status(timeout=5)
+
+        assert ret is False
+        assert status is None
+
+    def test_wait_for_cdb_status_invalid_timeout(self):
+        """Test wait_for_cdb_status rejects non-positive timeout"""
+        with pytest.raises(AssertionError, match="Timeout must be greater than 0"):
+            self.handler.wait_for_cdb_status(timeout=0)
 
 
 class TestCdbEnterPassword:

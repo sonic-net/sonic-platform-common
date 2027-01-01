@@ -69,7 +69,10 @@ class XcvrEeprom(object):
       """
       field = self.mem_map.get_field(field_name)
       if field.read_before_write():
-         encoded_data = field.encode(value, self.reader(field.get_offset(), field.get_size()))
+         raw_data = self.reader(field.get_offset(), field.get_size())
+         if not raw_data:
+            return False
+         encoded_data = field.encode(value, raw_data)
       else:
          encoded_data = field.encode(value)
       return self.writer(field.get_offset(), field.get_size(), encoded_data)

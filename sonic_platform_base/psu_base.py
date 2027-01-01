@@ -284,3 +284,12 @@ class PsuBase(device_base.DeviceBase):
             A float number, the electric current in amperes, e.g 15.4
         """
         raise NotImplementedError
+
+    def get_input_power(self):
+        """
+        Retrieves the input power drawn by the power supply
+
+        Returns:
+            A float number, the power in watts, e.g. 320.5
+        """
+        raise NotImplementedError

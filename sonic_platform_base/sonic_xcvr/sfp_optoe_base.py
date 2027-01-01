@@ -9,8 +9,8 @@ from ..sfp_base import SfpBase
 from .optoe_eeprom_rw import OptoeEepromReadWriteMixin
 
 class SfpOptoeBase(SfpBase, OptoeEepromReadWriteMixin):
-    def __init__(self, bank=0):
-        SfpBase.__init__(self, bank=bank)
+    def __init__(self, bank=0, *, register_fw_modules=None):
+        SfpBase.__init__(self, bank=bank, register_fw_modules=register_fw_modules)
 
     def get_model(self):
         api = self.get_xcvr_api()

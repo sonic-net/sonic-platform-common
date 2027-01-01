@@ -17,7 +17,8 @@ class TestPsuBase:
             psu.get_psu_power_warning_suppress_threshold,
             psu.get_psu_power_critical_threshold,
             psu.get_input_voltage,
-            psu.get_input_current]
+            psu.get_input_current,
+            psu.get_input_power]
 
         for method in not_implemented_methods:
             exception_raised = False

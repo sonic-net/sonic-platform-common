@@ -137,13 +137,15 @@ mod tests {
 
     #[test]
     fn scoped_fan_fallback_uses_the_declared_led_and_detail_columns() {
+        use std::sync::Mutex;
+
         use crate::{PlatformApi, PlatformError};
         #[derive(Default)]
         struct Snapshot {
-            calls: Vec<(FanInfoCols, bool)>,
+            calls: Mutex<Vec<(FanInfoCols, bool)>>,
         }
         impl PlatformApi for Snapshot {
-            fn get_psus(&mut self) -> Result<Vec<crate::PsuInfo>, PlatformError> {
+            fn get_psus(&self) -> Result<Vec<crate::PsuInfo>, PlatformError> {
                 Ok(["psus[0]", "psus[2]"]
                     .into_iter()
                     .map(|key| crate::PsuInfo {
@@ -153,11 +155,11 @@ mod tests {
                     .collect())
             }
             fn get_fans(
-                &mut self,
+                &self,
                 columns: FanInfoCols,
                 absorb: bool,
             ) -> Result<Vec<FanInfo>, PlatformError> {
-                self.calls.push((columns, absorb));
+                self.calls.lock().unwrap().push((columns, absorb));
                 Ok(vec![
                     FanInfo {
                         name: "wanted".into(),
@@ -172,19 +174,19 @@ mod tests {
                 ])
             }
         }
-        let mut platform = Snapshot::default();
+        let platform = Snapshot::default();
         assert!(matches!(
             platform.get_psu_fans(&DeviceKey::from("psus[7]"), false),
             Err(PlatformError::NotFound(_))
         ));
-        assert!(platform.calls.is_empty());
+        assert!(platform.calls.lock().unwrap().is_empty());
         for details in [false, true] {
             let fans = platform
                 .get_psu_fans(&DeviceKey::from("psus[0]"), details)
                 .unwrap();
             assert_eq!(fans.len(), 1);
             assert_eq!(fans[0].name, "wanted");
-            let (columns, absorb) = *platform.calls.last().unwrap();
+            let (columns, absorb) = *platform.calls.lock().unwrap().last().unwrap();
             assert!(absorb);
             assert!(columns.contains(FanInfoCol::StatusLed));
             assert_eq!(columns.contains(FanInfoCol::SpeedPct), details);
@@ -325,7 +327,7 @@ mod tests {
         struct Nothing;
         impl crate::PlatformApi for Nothing {}
         match crate::PlatformApi::get_module_midplane_down_reason(
-            &mut Nothing,
+            &Nothing,
             &crate::DeviceKey::from("modules[0]"),
         ) {
             Err(crate::PlatformError::NotSupported(what)) => {

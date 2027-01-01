@@ -52,22 +52,45 @@ INL_800G_VENDOR_PN_LIST = ["T-DL8CNT-NCI", "T-DH8CNT-NCI", "T-DH8CNT-N00", "T-DP
 EOP_800G_VENDOR_PN_LIST = ["EOLD-168HG-02-41", "EOLD-138HG-02-41"]
 HISENSE_2X100G_VENDOR_PN = r"DEF8504-2C\d{2}-MB3$"
 
+_DEFAULT_REGISTER_FW_MODULES = (
+    ("INNOLIGHT", frozenset(INL_800G_VENDOR_PN_LIST)),
+    ("EOPTOLINK", frozenset(EOP_800G_VENDOR_PN_LIST)),
+)
+
+
 class XcvrApiFactory(object):
-    def __init__(self, reader, writer):
+    def __init__(self, reader, writer, *, register_fw_modules=None):
         self.reader = reader
         self.writer = writer
         self.lower_memory_info = ModuleEepromLowerMemoryInfo(self.reader)
+        platform_rules = []
+        for vendor, part_numbers in (register_fw_modules or {}).items():
+            if not isinstance(vendor, str):
+                raise TypeError("Firmware vendor must be a string")
+            if not vendor:
+                raise ValueError("Firmware vendor must not be empty")
+            if isinstance(part_numbers, (str, bytes)):
+                raise TypeError("Firmware part numbers must be a collection, not a string")
+            platform_rules.append((vendor, frozenset(part_numbers)))
+        self._register_fw_modules = _DEFAULT_REGISTER_FW_MODULES + tuple(platform_rules)
+
+    def _is_cmis_fr800g_module(self, vendor_name, vendor_pn):
+        return any(
+            vendor in vendor_name and vendor_pn in part_numbers
+            for vendor, part_numbers in self._register_fw_modules
+        )
 
     def _create_cmis_api(self, bank=0):
         api = None
         vendor_name = self.lower_memory_info.get_vendor_name()
         vendor_pn = self.lower_memory_info.get_vendor_part_num()
+        if not isinstance(vendor_name, str) or not isinstance(vendor_pn, str):
+            return None
 
         if vendor_name == 'Credo' and vendor_pn in CREDO_800G_AEC_VENDOR_PN_LIST:
             xcvr_eeprom = XcvrEeprom(self.reader, self.writer, CredoAec800gMemMap(CredoAec800gCodes, bank=bank))
             api = CredoAec800gApi(xcvr_eeprom, init_cdb_fw_handler=True)
-        elif ('INNOLIGHT' in vendor_name and vendor_pn in INL_800G_VENDOR_PN_LIST) or \
-             ('EOPTOLINK' in vendor_name and vendor_pn in EOP_800G_VENDOR_PN_LIST):
+        elif self._is_cmis_fr800g_module(vendor_name, vendor_pn):
             xcvr_eeprom = XcvrEeprom(self.reader, self.writer, CmisMemMap(CmisCodes, bank=bank))
             api = CmisFr800gApi(xcvr_eeprom, init_cdb_fw_handler=True)
         elif vendor_name == 'Hisense' and vendor_pn is not None and re.match(HISENSE_2X100G_VENDOR_PN, vendor_pn):

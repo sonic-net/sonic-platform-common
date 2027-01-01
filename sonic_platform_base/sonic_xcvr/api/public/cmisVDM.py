@@ -5,6 +5,7 @@
 """
 
 from ...fields import consts
+from ...mem_maps.public.cmis.pages.page import CmisPage
 from ..xcvr_api import XcvrApi
 import struct
 import time
@@ -33,6 +34,14 @@ class CmisVdmApi(XcvrApi):
         # _read_vdm_descriptor_page; recreated with the api object on OIR/reboot.
         self._vdm_descriptor = {}
 
+    def _get_vdm_page_offset(self, page):
+        '''
+        Linear EEPROM offset of the upper half of a VDM page, in the bank of
+        this api. The VDM pages (0x20-0x2F) are banked, so on a multi-bank
+        module each bank has its own descriptors, values, thresholds and flags.
+        '''
+        return CmisPage.linear_offset(page, self.xcvr_eeprom.mem_map.bank, PAGE_OFFSET, PAGE_SIZE)
+
     def _read_vdm_descriptor_page(self, page):
         '''
         Read a raw VDM descriptor page (0x20-0x23), caching it on the instance.
@@ -52,7 +61,7 @@ class CmisVdmApi(XcvrApi):
         recreates on module re-insertion, so it needs no explicit invalidation.
         '''
         if not self._vdm_descriptor.get(page):
-            offset = page * PAGE_SIZE + PAGE_OFFSET
+            offset = self._get_vdm_page_offset(page)
             self._vdm_descriptor[page] = self.xcvr_eeprom.read_raw(offset, PAGE_SIZE)
         return self._vdm_descriptor[page]
 
@@ -111,7 +120,7 @@ class CmisVdmApi(XcvrApi):
 
         if field_option & self.VDM_REAL_VALUE:
             vdm_value_page_raw = self.xcvr_eeprom.read_raw(
-                vdm_valuePage * PAGE_SIZE + PAGE_OFFSET, PAGE_SIZE, True)
+                self._get_vdm_page_offset(vdm_valuePage), PAGE_SIZE, True)
             if not vdm_value_page_raw:
                 return {}
         else:
@@ -119,7 +128,7 @@ class CmisVdmApi(XcvrApi):
 
         if field_option & self.VDM_THRESHOLD:
             vdm_thrsh_page_raw = self.xcvr_eeprom.read_raw(
-                vdm_thrshPage * PAGE_SIZE + PAGE_OFFSET, PAGE_SIZE, True)
+                self._get_vdm_page_offset(vdm_thrshPage), PAGE_SIZE, True)
             if not vdm_thrsh_page_raw:
                 return {}
         else:
@@ -271,7 +280,7 @@ class CmisVdmApi(XcvrApi):
         vdm = dict()
 
         if field_option & self.VDM_FLAG:
-            vdm_flag_page = self.xcvr_eeprom.read_raw(VDM_FLAG_PAGE * PAGE_SIZE + PAGE_OFFSET, PAGE_SIZE)
+            vdm_flag_page = self.xcvr_eeprom.read_raw(self._get_vdm_page_offset(VDM_FLAG_PAGE), PAGE_SIZE)
         else:
             vdm_flag_page = None
 
@@ -299,7 +308,7 @@ class CmisVdmApi(XcvrApi):
         VDM_TYPE_DICT = self.xcvr_eeprom.mem_map.codes.VDM_TYPE
 
         for page in range(VDM_START_PAGE, VDM_START_PAGE + vdm_groups_supported_raw + 1):
-            vdm_descriptor = self.xcvr_eeprom.read_raw(page * PAGE_SIZE + PAGE_OFFSET, PAGE_SIZE)
+            vdm_descriptor = self.xcvr_eeprom.read_raw(self._get_vdm_page_offset(page), PAGE_SIZE)
             if not vdm_descriptor:
                 continue
             # Odd addresses contain the VDM observable type IDs

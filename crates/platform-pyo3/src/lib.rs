@@ -275,7 +275,8 @@ pub(crate) fn err(py: Python<'_>, e: PyErr) -> PlatformError {
     }
 }
 
-/// Policy and liquid-cooling cycle diagnostics use Python's repr(e).
+/// Policy, liquid-cooling cycle, and transceiver diagnostics use Python's
+/// repr(e) so callers preserve the exception type alongside its message.
 /// Keep all other calls' existing error strings and unsupported/not-found
 /// categories unchanged. This affects only the Rust bridge's error value.
 pub(crate) fn call_err(py: Python<'_>, error: PyErr, method: &str) -> PlatformError {
@@ -283,6 +284,9 @@ pub(crate) fn call_err(py: Python<'_>, error: PyErr, method: &str) -> PlatformEr
         "tm_run_policy" => true,
         "tm_initialize" => !error.is_instance_of::<PyNotImplementedError>(py),
         "get_leak_sensors" | "get_major_leak_num_min_sensors" => {
+            !error.is_instance_of::<PyNotImplementedError>(py) && !is_device_not_found(py, &error)
+        }
+        m if m.starts_with("sfp_") => {
             !error.is_instance_of::<PyNotImplementedError>(py) && !is_device_not_found(py, &error)
         }
         _ => false,
@@ -385,8 +389,12 @@ pub(crate) fn int_or_float(
     row: &Bound<'_, PyAny>,
     key: &str,
 ) -> Result<Option<Number>, PlatformError> {
-    let v = attr(row, key)?;
-    if v.is_none() || is_na(&v) || v.is_instance_of::<PyBool>() {
+    number_of(&attr(row, key)?)
+}
+
+/// A scalar reading, with the same int/float and missing-value rules as a column.
+pub(crate) fn number_of(v: &Bound<'_, PyAny>) -> Result<Option<Number>, PlatformError> {
+    if v.is_none() || is_na(v) || v.is_instance_of::<PyBool>() {
         return Ok(None);
     }
     if let Ok(i) = v.extract::<i64>() {
@@ -394,7 +402,7 @@ pub(crate) fn int_or_float(
     }
     v.extract::<f64>()
         .map(|f| Some(Number::Float(f)))
-        .map_err(|e| err(row.py(), e))
+        .map_err(|e| err(v.py(), e))
 }
 
 /// A column that is a list of rows.

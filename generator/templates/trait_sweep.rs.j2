@@ -31,7 +31,7 @@ fn finalize_does_nothing_by_default() {
 {%- if m.kind == 'snapshot' %}{% set answer = 'not_supported' if m.singleton else 'empty' %}
 {%- elif m.name == 'get_psu_fans' %}{% set answer = 'not_found' %}
 {%- elif m.kind == 'escape' and m.rust_ret == '()' %}{% set answer = 'nothing' %}
-{%- elif m.kind == 'escape' and m.rust_ret.startswith('Option<') %}{% set answer = 'none' %}
+{%- elif m.kind == 'escape' and m.rust_ret.startswith('Option<') and not m.name.startswith('sfp_') %}{% set answer = 'none' %}
 {%- elif m.kind == 'escape' and m.rust_ret.startswith('Vec<') %}{% set answer = 'empty' %}
 {%- else %}{% set answer = 'not_supported' %}{% endif %}
 
