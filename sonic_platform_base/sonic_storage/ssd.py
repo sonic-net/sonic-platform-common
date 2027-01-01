@@ -371,7 +371,8 @@ class SsdUtil(StorageCommon):
     def parse_atp_info(self):
         if self.vendor_ssd_info:
             health_raw = self.parse_id_number(ATP_HEALTH_ID, self.vendor_ssd_info)
-            self.health = NOT_AVAILABLE if health_raw == NOT_AVAILABLE else health_raw.split()[-1]
+            if health_raw != NOT_AVAILABLE:
+                self.health = health_raw.split()[-1]
 
     def fetch_vendor_ssd_info(self, diskdev, model):
         self.vendor_ssd_info = self._execute_shell(self.vendor_ssd_utility[model]["utility"].format(diskdev))
