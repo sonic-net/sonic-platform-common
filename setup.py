@@ -116,7 +116,7 @@ setup(
             # gates compare against what these versions produce, so a new
             # release would otherwise fail unrelated changes the day it ships.
             # Move the bounds in a change of their own.
-            'mypy>=2.4,<2.5',
+            'mypy>=2.4,<2.6',
             # generator/generate.py renders its outputs with it, and the tests
             # run the generator in process; `generate.py --check` compares
             # them byte for byte.
